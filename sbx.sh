@@ -29,7 +29,7 @@ export SBX_DIR="$APP_DIR"
 export SBX_SB_CONF="$SB_CONF"
 export SBX_CONF="$PANEL_CONF"
 
-SB_VERSION_PIN="${SBX_SB_VERSION:-}"     # 留空=取最新稳定版
+SB_VERSION_PIN="${SBX_SB_VERSION:-}"     # 留空=发布基线；显式指定=要求该发行版本
 GH_PROXY="${SBX_GH_PROXY:-}"             # 例: https://ghfast.top/
 # The official artifact repository is public; the source repository is private.
 DIST_PROTOCOL="sbx-dist-v1"
@@ -166,8 +166,20 @@ validate_env() {
   fi
 
   # SBX_SB_VERSION 的显式空值仍表示使用默认稳定版本。
-  if [[ -n "${SBX_SB_VERSION:-}" && ! "$SBX_SB_VERSION" =~ ^[0-9]+(\.[0-9]+)*(-[A-Za-z0-9.]+)?$ ]]; then
+  if [[ -n "${SBX_SB_VERSION:-}" && ! "$SBX_SB_VERSION" =~ ^([0-9]{1,9}\.){2}[0-9]{1,9}(-[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*)?$ ]]; then
     err "SBX_SB_VERSION 格式非法（应形如 1.14.0 或 1.14.0-rc.1）"
+    bad=1
+  fi
+  if [[ -v SBX_NONINTERACTIVE && "$SBX_NONINTERACTIVE" != 1 ]]; then
+    err "SBX_NONINTERACTIVE 只接受 1（或不设置）"
+    bad=1
+  fi
+  if [[ -v SBX_INSTALL_PORT ]] && { ! [[ "$SBX_INSTALL_PORT" =~ ^[0-9]{1,5}$ ]] || ! valid_port "$SBX_INSTALL_PORT"; }; then
+    err "SBX_INSTALL_PORT 必须为 1–65535 的整数"
+    bad=1
+  fi
+  if [[ -v SBX_INSTALL_LISTEN ]] && ! env_valid_ipv4 "$SBX_INSTALL_LISTEN" && ! env_valid_ipv6 "$SBX_INSTALL_LISTEN"; then
+    err "SBX_INSTALL_LISTEN 必须为不带方括号或端口的 IPv4/IPv6 地址"
     bad=1
   fi
 
@@ -650,9 +662,8 @@ install_sing_box() (
   if [[ -x "$SB_BIN" ]] && version=$("$SB_BIN" version 2>/dev/null); then
     version=${version%%$'\n'*}
     read -r _ _ cur_sb _ <<< "$version"
-    if [[ -z "$force" && -z "${SB_VERSION_PIN:-}" ]] && sb_version_key "$cur_sb" >/dev/null \
-       && ! sb_version_ge "$cur_sb" "$SB_VERSION_DEFAULT"; then
-      info "sing-box 内核 $cur_sb 低于发布基线 $SB_VERSION_DEFAULT，自动升级..."
+    if [[ -z "$force" ]] && sb_kernel_needs_change "$cur_sb"; then
+      info "sing-box 内核 $cur_sb 不符合所选版本 ${SB_VERSION_PIN:-$SB_VERSION_DEFAULT}，将校验并切换..."
       force=1
     fi
     if [[ -z "$force" ]]; then
@@ -738,6 +749,11 @@ install_sing_box() (
     mv -fT -- "$txn/new/${item##*/}" "$item" || die "无法替换：$item"
   done
   version=$("$SB_BIN" version 2>/dev/null) || die "新 sing-box 无法运行（架构或 libc 不匹配）"
+  read -r _ _ cur_sb _ <<< "$version"
+  sb_version_key "$cur_sb" >/dev/null || die "新 sing-box 的版本输出无效"
+  if [[ -n "$SB_VERSION_PIN" ]] && ! sb_version_matches "$cur_sb" "$SB_VERSION_PIN"; then
+    die "新 sing-box 版本与 SBX_SB_VERSION 不匹配，停止安装"
+  fi
   if [[ "$mode" == snell ]] && ! sb_supports_snell "$version"; then
     die "升级后 sing-box 仍不支持 Snell，已中止创建"
   fi
@@ -896,9 +912,15 @@ ensure_panel_conf() {
     chmod 600 "$PANEL_CONF" || { err "无法限制面板配置权限"; return 1; }
     return 0
   fi
-  local port
+  local port listen="${SBX_INSTALL_LISTEN:-0.0.0.0}" busy=0
   [[ ! -e "$PANEL_CONF" && ! -L "$PANEL_CONF" ]] || { err "面板配置路径不是普通文件"; return 1; }
-  port=$(pick_port) || { err "无法分配面板端口"; return 1; }
+  if [[ -v SBX_INSTALL_PORT ]]; then
+    port=$((10#$SBX_INSTALL_PORT))
+    port_busy "$port" || busy=$?
+    [[ "$busy" == 1 ]] || { err "指定端口已占用或无法确认空闲"; return 1; }
+  else
+    port=$(pick_port) || { err "无法分配面板端口"; return 1; }
+  fi
   if [[ ! "$port" =~ ^[0-9]{1,5}$ ]] || ((10#$port < 1 || 10#$port > 65535)); then
     err "面板端口必须为 1–65535 的整数"
     return 1
@@ -918,11 +940,12 @@ ensure_panel_conf() {
     export SBX_CONF="$conf"
     if command -v jq >/dev/null 2>&1; then
       jq -n --arg db "$APP_DIR/traffic.db" --arg nodes "$NODES_JSON" \
-        --arg nft "$APP_DIR/nft.conf" --arg web "${WEB_DIR:-$APP_DIR/web}" --argjson port "$port" \
-        '{db:$db,nodes_file:$nodes,nft_conf:$nft,web_root:$web,listen:"0.0.0.0",port:$port,interval:2,tz:"Asia/Shanghai"}' > "$conf" || exit 1
+        --arg nft "$APP_DIR/nft.conf" --arg web "${WEB_DIR:-$APP_DIR/web}" --arg listen "$listen" --argjson port "$port" \
+        '{db:$db,nodes_file:$nodes,nft_conf:$nft,web_root:$web,listen:$listen,port:$port,interval:2,tz:"Asia/Shanghai"}' > "$conf" || exit 1
       [[ -s "$conf" ]] || exit 1
     else
       "$CORE_BIN" config-set port "$port" >/dev/null || exit 1
+      if [[ "$listen" != 0.0.0.0 ]]; then "$CORE_BIN" config-set listen "$listen" >/dev/null || exit 1; fi
     fi
     "$CORE_BIN" config-ensure-token >/dev/null || exit 1
     chmod 600 "$conf" || exit 1
@@ -2424,6 +2447,19 @@ sb_version_ge() {
 
 # The candidate coordinates the entire transaction. The caller never replaces the
 # installed script before the candidate has verified all managed services.
+sb_version_matches() {
+  local got="${1#v}" want="${2#v}"
+  [[ "${got%%+*}" == "${want%%+*}" ]]
+}
+
+sb_kernel_needs_change() {
+  if [[ -n "$SB_VERSION_PIN" ]]; then
+    ! sb_version_matches "$1" "$SB_VERSION_PIN"
+  else
+    ! sb_version_ge "$1" "$SB_VERSION_DEFAULT"
+  fi
+}
+
 do_update() (
   local force="${1:-}" rev staging
   banner
@@ -2459,7 +2495,9 @@ bootstrap_install() (
 # Both services must remain up across consecutive samples. For the panel also
 # probe the actual HTTP listener (not an external reverse proxy).
 upgrade_health() {
-  local want_sb="$1" want_panel="$2" addr="" listen port sample good=0 valid
+  local want_sb="$1" want_panel="$2" addr="" listen port sample good=0 valid body=""
+  local endpoint=readyz ready_pattern='^\{"collector_ok":(true|false),"policy_ok":true,"ready":true\}$'
+  [[ "${3:-}" != legacy ]] || endpoint=healthz
   sbx_host_runtime || return 0
   if [[ "$want_panel" == 1 ]]; then
     listen=$(panel_get listen) || return 1
@@ -2470,7 +2508,7 @@ upgrade_health() {
       ::) listen=::1 ;;
     esac
     [[ "$listen" =~ ^[a-zA-Z0-9_.:%-]+$ ]] || return 1
-    addr="http://$(host_for_uri "$listen"):$port/healthz"
+    addr="http://$(host_for_uri "$listen"):$port/${endpoint}"
   fi
   for ((sample=0; sample<20; sample++)); do
     valid=1
@@ -2480,7 +2518,9 @@ upgrade_health() {
       valid=0
     fi
     if [[ "$want_panel" == 1 ]]; then
-      if ! svc_do status sbx-panel || ! curl --noproxy '*' -fsS --max-time 2 -o /dev/null "$addr" 2>/dev/null; then
+      if ! svc_do status sbx-panel || ! body=$(curl -q --noproxy '*' -fsS --max-time 2 "$addr" 2>/dev/null); then
+        valid=0
+      elif [[ "$endpoint" == readyz ]] && ! [[ "$body" =~ $ready_pattern ]]; then
         valid=0
       fi
     elif svc_do status sbx-panel; then
@@ -2488,7 +2528,12 @@ upgrade_health() {
     fi
     if [[ "$valid" == 1 ]]; then
       good=$((good + 1))
-      [[ "$good" == 3 ]] && return 0
+      if [[ "$good" == 3 ]]; then
+        if [[ "$endpoint:$body" == 'readyz:{"collector_ok":false,'* ]]; then
+          warn "转发和面板已就绪，但流量采集尚未就绪"
+        fi
+        return 0
+      fi
     else
       good=0
     fi
@@ -2503,27 +2548,419 @@ upgrade_access_pending() {
      || -e "$APP_DIR/node-transition.json" || -L "$APP_DIR/node-transition.json" ]]
 }
 
-upgrade_stop_consumers() {
-  # Do not stop sbx-firewall: a previously installed stop hook may be destructive.
-  svc_do stop sbx-panel && svc_do stop sing-box || return 1
-  if [[ -z "${SBX_NO_SERVICE:-}" ]] && { svc_do status sbx-panel || svc_do status sing-box; }; then
-    return 1
-  fi
-  return 0
+upgrade_service_state() { # <managed consumer> → 0 / 1 on stdout; unknown is failure
+  local name="$1" rc path
+  if svc_do status "$name"; then printf '1\n'; return; else rc=$?; fi
+  case "$INIT_SYS:$rc" in
+    openrc:1|openrc:3|systemd:3) ;;
+    systemd:4)
+      path="$UNIT_DIR/$name.service"
+      ! upgrade_exists "$path" || return 1 ;;
+    *) return 1 ;;
+  esac
+  printf '0\n'
 }
 
-upgrade_snapshot() {
+upgrade_stop_consumers() {
+  # Never stop sbx-firewall: a previously installed stop hook may be destructive.
+  sbx_host_runtime || return 0
+  local name state path
+  for name in sbx-panel sing-box; do
+    state=$(upgrade_service_state "$name") || return 1
+    case "$INIT_SYS" in
+      openrc) path="$INIT_DIR/$name" ;;
+      systemd) path="$UNIT_DIR/$name.service" ;;
+      *) return 1 ;;
+    esac
+    if [[ "$state" == 1 ]] || upgrade_exists "$path"; then svc_do stop "$name" || return 1; fi
+    state=$(upgrade_service_state "$name") && [[ "$state" == 0 ]] || return 1
+  done
+}
+
+# Transaction layout (v1): phase is an atomically replaced, durable record.
+# A dirty phase seals context, paths, previous service states and every snapshot
+# entry (including absent slots). The digest detects damage, not a hostile root.
+upgrade_exists() { [[ -e "$1" || -L "$1" ]]; }
+
+upgrade_absolute_path() {
+  local LC_ALL=C
+  [[ ${#1} -lt 4096 && "$1" == /* && "$1" != / && "$1" != */ && "$1" != *//* \
+    && "$1/" != */./* && "$1/" != */../* && "$1" != *[[:cntrl:]]* && "$1" != *\\* ]]
+}
+
+upgrade_owned() { # <path> <dir|file> [exact-mode|ancestor]
+  local path="$1" kind="$2" requirement="${3:-}" uid mode links
+  [[ ! -L "$path" ]] || return 1
+  if [[ "$kind" == dir ]]; then [[ -d "$path" ]] || return 1
+  else [[ -f "$path" ]] || return 1
+  fi
+  read -r uid mode links <<< "$(stat -c '%u %a %h' -- "$path")"
+  [[ "$uid" == "$EUID" || ( "$requirement" == ancestor && "$uid" == 0 ) ]] || return 1
+  [[ "$mode" =~ ^[0-7]{1,4}$ ]] || return 1
+  case "$requirement" in ''|ancestor) ;; *) [[ "$mode" == "$requirement" ]] || return 1 ;; esac
+  if [[ "$kind" == file ]]; then
+    [[ "$links" == 1 ]] && (( (8#$mode & 07022) == 0 ))
+  elif [[ "$requirement" == ancestor ]]; then
+    # /tmp and /run/lock may be sticky; their existing root-owned children
+    # cannot be renamed by another uid. Ordinary writable ancestors are unsafe.
+    (( (8#$mode & 0022) == 0 || (8#$mode & 01000) != 0 ))
+  else
+    (( (8#$mode & 0022) == 0 ))
+  fi
+}
+
+upgrade_parent_chain() { # <absolute-directory> [allow-missing|lock-parent]
+  local path="$1" option="${2:-}" part prefix=""
+  local -a parts
+  [[ -n "$path" && "$path" != / ]] || { upgrade_owned / dir ancestor; return; }
+  upgrade_absolute_path "$path" && upgrade_owned / dir ancestor || return 1
+  IFS=/ read -r -a parts <<< "${path#/}"
+  for part in "${parts[@]}"; do
+    prefix="$prefix/$part"
+    if ! upgrade_exists "$prefix" && [[ "$option" == allow-missing ]]; then return 0; fi
+    upgrade_owned "$prefix" dir ancestor || return 1
+  done
+  if [[ "$option" != lock-parent ]]; then upgrade_owned "$path" dir; fi
+}
+
+upgrade_with_lock() {
+  local parent="${SBX_LOCK%/*}" path
+  upgrade_absolute_path "$SBX_LOCK" || die "不安全的 SBX 锁路径"
+  for path in "$APP_DIR" "$SB_DIR" "$BIN_DIR" "$UNIT_DIR" "$INIT_DIR"; do
+    [[ "$SBX_LOCK" != "$path" && "$SBX_LOCK" != "$path/"* ]] || die "SBX 锁不能位于受管文件目录中"
+  done
+  if [[ -n "$parent" ]] && ! upgrade_exists "$parent"; then
+    upgrade_parent_chain "$parent" allow-missing && (umask 022; mkdir -p -- "$parent") \
+      || die "无法安全创建 SBX 锁目录"
+  fi
+  upgrade_parent_chain "$parent" lock-parent || die "不安全的 SBX 锁目录：$parent。请保留同一个锁文件，核对目录归属与权限；OpenRC 可参考恢复说明。"
+  # Do not let sbx_lock's append redirection create or follow a foreign file.
+  if ! upgrade_exists "$SBX_LOCK"; then
+    (umask 077; set -o noclobber; : > "$SBX_LOCK") 2>/dev/null || true
+  fi
+  upgrade_owned "$SBX_LOCK" file && upgrade_no_mounts "$SBX_LOCK" || die "不安全的 SBX 锁文件"
+  sbx_lock "$@"
+}
+
+upgrade_no_mounts() { # Refuse mount/bind-mount aliases at or under a managed entry.
+  local root="${1// /\\040}" mount
+  if [[ -r /proc/self/mountinfo ]]; then
+    while read -r _ _ _ _ mount _; do
+      [[ "$mount" != "$root" && "$mount" != "$root/"* ]] || return 1
+    done < /proc/self/mountinfo
+  elif [[ -r /proc/mounts ]]; then
+    while read -r _ mount _; do
+      [[ "$mount" != "$root" && "$mount" != "$root/"* ]] || return 1
+    done < /proc/mounts
+  else
+    return 1
+  fi
+}
+
+upgrade_tree_record() {
+  local path="$1" name="$2" type file meta digest
+  upgrade_absolute_path "$path" || return 1
+  if [[ -d "$path" && ! -L "$path" ]]; then type=dir; else type='file'; fi
+  upgrade_owned "$path" "$type" || return 1
+  meta=$(stat -c '%u %g %a' -- "$path") || return 1
+  digest=-
+  if [[ "$type" == file ]]; then
+    digest=$(sha256_of "$path") && [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  fi
+  printf '%s\0%s\0%s\0%s\0' "$name" "$type" "$meta" "$digest" || return 1
+  if [[ "$type" == dir ]]; then
+    for file in "$path"/*; do upgrade_tree_record "$file" "$name/${file##*/}" || return 1; done
+  fi
+}
+
+upgrade_tree() (
+  export LC_ALL=C
+  unset GLOBIGNORE
+  shopt -s dotglob nullglob
+  upgrade_tree_record "$@"
+)
+
+upgrade_context() {
+  UPGRADE_MODE=none UPGRADE_RUNTIME=0
+  if [[ -z "${SBX_NO_SERVICE:-}" ]]; then
+    case "$INIT_SYS" in systemd|openrc) UPGRADE_MODE="$INIT_SYS" ;; *) return 1 ;; esac
+  fi
+  if sbx_host_runtime; then UPGRADE_RUNTIME=1; fi
+}
+
+upgrade_paths() { # Construct the only valid slot order; paths never dispatch commands.
+  local nodes="$1" nft_conf="$2" base path item other
+  UPGRADE_PATHS=("$SELF_PATH" "$CMD_PATH" "$CORE_BIN" "$SB_BIN" "$BIN_DIR/libcronet.so"
+    "$PANEL_CONF" "$nodes" "$nodes.candidate" "$SB_CONF" "$SB_CONF.candidate"
+    "$nft_conf" "$APP_DIR/policy.nft" "$SB_DIR/rulesets")
+  case "$UPGRADE_MODE" in
+    systemd) UPGRADE_PATHS+=("$UNIT_DIR/sing-box.service" "$UNIT_DIR/sbx-panel.service" "$UNIT_DIR/sbx-firewall.service") ;;
+    openrc) UPGRADE_PATHS+=("$INIT_DIR/sing-box" "$INIT_DIR/sbx-panel" "$INIT_DIR/sbx-firewall") ;;
+    none) ;;
+    *) return 1 ;;
+  esac
+  # Custom data files are supported inside the installation's two config trees.
+  # Do not treat access journals, backups, SQLite or other app data as targets.
+  for path in "$nodes" "$nft_conf"; do
+    case "$path" in
+      "$APP_DIR/"*) base="$APP_DIR" ;;
+      "$SB_DIR/"*) base="$SB_DIR" ;;
+      *) return 1 ;;
+    esac
+    case "${path#"$base/"}" in
+      .*|*/.*|certs|certs/*|web|web/*|rulesets|rulesets/*|access-*|node-transition*|\
+      state.json|iptables.sh|*.db|*.db-*|*.sqlite|*.sqlite-*|*.sqlite3|*.sqlite3-*|*.candidate) return 1 ;;
+    esac
+  done
+  for item in "${UPGRADE_PATHS[@]}"; do
+    upgrade_absolute_path "$item" || return 1
+    for other in "${UPGRADE_PATHS[@]}"; do
+      [[ "$other" != "$item/"* ]] || return 1
+    done
+  done
+  # The two candidate slots and the two custom files must not alias fixed slots.
+  local i j
+  for ((i=0; i<${#UPGRADE_PATHS[@]}; i++)); do
+    for ((j=0; j<i; j++)); do
+      [[ "${UPGRADE_PATHS[i]}" != "${UPGRADE_PATHS[j]}" ]] || return 1
+    done
+  done
+}
+
+upgrade_targets() {
+  local i item kind
+  for i in "${!UPGRADE_PATHS[@]}"; do
+    item="${UPGRADE_PATHS[i]}" kind=file
+    [[ "$i" != 12 ]] || kind=dir
+    upgrade_parent_chain "${item%/*}" allow-missing && upgrade_no_mounts "$item" || return 1
+    if upgrade_exists "$item"; then upgrade_owned "$item" "$kind" || return 1; fi
+    if [[ "$kind" == dir && -d "$item" ]]; then
+      upgrade_tree "$item" "$i" >/dev/null || return 1
+    fi
+    if upgrade_exists "$UPGRADE_DIR/snapshot/$i"; then
+      upgrade_parent_chain "${item%/*}" || return 1
+    fi
+  done
+}
+
+upgrade_command() { timeout -k 5 45 "$@"; }
+upgrade_flush() { timeout -k 5 120 sync -f "$1"; }
+upgrade_hash_stream() {
+  local hash
+  if command -v sha256sum >/dev/null 2>&1; then hash=$(sha256sum) || return 1
+  else hash=$(openssl dgst -sha256 -r) || return 1; fi
+  hash=${hash%% *}
+  [[ "$hash" =~ ^[0-9a-f]{64}$ ]] && printf '%s\n' "$hash"
+}
+
+upgrade_config_value() {
+  local panel="$1" program="$2" key="$3" output
+  # Don't let command substitution silently strip control characters in a path.
+  output=$(SBX_CONF="$panel" upgrade_command "$program" config-get "$key" && printf '.') || return 1
+  [[ "$output" == *$'\n.' ]] || return 1
+  printf '%s' "${output%$'\n.'}"
+}
+
+upgrade_read_config_paths() { # <known program> <known panel snapshot or live panel>
+  local program="$1" panel="$2" nodes nft_conf db item sidecar
+  upgrade_parent_chain "${program%/*}" && upgrade_owned "$program" file && [[ -x "$program" ]] &&
+    upgrade_parent_chain "${panel%/*}" && upgrade_owned "$panel" file || return 1
+  nodes=$(upgrade_config_value "$panel" "$program" nodes_file && printf '.') || return 1
+  nft_conf=$(upgrade_config_value "$panel" "$program" nft_conf && printf '.') || return 1
+  nodes=${nodes%.} nft_conf=${nft_conf%.}
+  # Released cores provide this key; an empty result uses the installed default.
+  db=$(upgrade_config_value "$panel" "$program" db 2>/dev/null && printf '.') || db=.
+  db=${db%.}
+  db=${db:-$APP_DIR/traffic.db}
+  upgrade_absolute_path "$db" && upgrade_paths "$nodes" "$nft_conf" || return 1
+  for item in "${UPGRADE_PATHS[@]}"; do
+    for sidecar in "$db" "$db-wal" "$db-shm" "$db-journal"; do
+      [[ "$item" != "$sidecar" && "$sidecar" != "$item/"* && "$item" != "$sidecar/"* ]] || return 1
+    done
+  done
+}
+
+upgrade_snapshot() (
+  umask 077
   local item i
   for i in "${!UPGRADE_PATHS[@]}"; do
     item="${UPGRADE_PATHS[i]}"
-    # NUL-separated paths, in backup slot order; absent files have no slot.
     printf '%s\0' "$item" >> "$UPGRADE_DIR/paths" || return 1
-    if [[ -e "$item" || -L "$item" ]]; then
+    if upgrade_exists "$item"; then
       cp -a -- "$item" "$UPGRADE_DIR/snapshot/$i" || return 1
     fi
   done
-  printf 'sing-box=%s\nsbx-panel=%s\n' "$UPGRADE_SB_ACTIVE" "$UPGRADE_PANEL_ACTIVE" > "$UPGRADE_DIR/services"
+  printf 'sing-box=%s\nsbx-panel=%s\n' "$UPGRADE_SB_ACTIVE" "$UPGRADE_PANEL_ACTIVE" > "$UPGRADE_DIR/services" &&
+    printf '%s %s\n' "$UPGRADE_MODE" "$UPGRADE_RUNTIME" > "$UPGRADE_DIR/context" &&
+    printf '%s\n' "$DIST_SHA" > "$UPGRADE_DIR/generation" &&
+    printf '%s\n' "$UPGRADE_SOURCE" > "$UPGRADE_DIR/source"
+)
+
+upgrade_manifest() (
+  export LC_ALL=C
+  unset GLOBIGNORE
+  shopt -s dotglob nullglob
+  local part slot i
+  for part in paths services context generation source; do
+    upgrade_owned "$UPGRADE_DIR/$part" file 600 &&
+      upgrade_tree_record "$UPGRADE_DIR/$part" "$part" || return 1
+  done
+  upgrade_owned "$UPGRADE_DIR/snapshot" dir 700 || return 1
+  for slot in "$UPGRADE_DIR"/snapshot/*; do
+    i=${slot##*/}
+    [[ "$i" =~ ^(0|[1-9][0-9]?)$ ]] && (( i < ${#UPGRADE_PATHS[@]} )) || return 1
+  done
+  for i in "${!UPGRADE_PATHS[@]}"; do
+    slot="$UPGRADE_DIR/snapshot/$i"
+    if upgrade_exists "$slot"; then
+      if [[ "$i" == 12 ]]; then upgrade_owned "$slot" dir || return 1
+      else upgrade_owned "$slot" file || return 1
+      fi
+      upgrade_tree_record "$slot" "$i" || return 1
+    else
+      printf '%s\0absent\0' "$i" || return 1
+    fi
+  done
+)
+
+upgrade_phase() ( # Snapshot must be synced before dirty; live files before terminal.
+  umask 077
+  local phase="$1" digest="${2:--}" tmp
+  tmp=$(mktemp "$UPGRADE_DIR/.phase.XXXXXXXX") || return 1
+  printf 'sbx-upgrade-v1 %s %s\n' "$phase" "$digest" > "$tmp" &&
+    upgrade_flush "$tmp" && mv -fT -- "$tmp" "$UPGRADE_DIR/phase" && upgrade_flush "$UPGRADE_DIR"
+)
+
+upgrade_metadata() { # <fixed-name> <maximum bytes>
+  local file="$UPGRADE_DIR/$1" size
+  upgrade_owned "$file" file 600 && size=$(stat -c %s -- "$file") && (( size <= $2 ))
 }
+
+upgrade_bundle() {
+  local nodes nft_conf first second expected_digest="$1" digest
+  local -a stored
+  upgrade_metadata context 16 && upgrade_metadata services 32 &&
+    upgrade_metadata generation 41 && upgrade_metadata source 65 &&
+    upgrade_metadata paths 65536 || return 1
+  read -r UPGRADE_MODE UPGRADE_RUNTIME < "$UPGRADE_DIR/context" || return 1
+  [[ "$UPGRADE_RUNTIME" =~ ^[01]$ ]] || return 1
+  printf '%s %s\n' "$UPGRADE_MODE" "$UPGRADE_RUNTIME" | cmp -s -- "$UPGRADE_DIR/context" - || return 1
+  { read -r first && read -r second; } < "$UPGRADE_DIR/services" || return 1
+  [[ "$first" =~ ^sing-box=[01]$ && "$second" =~ ^sbx-panel=[01]$ ]] || return 1
+  UPGRADE_SB_ACTIVE=${first#*=} UPGRADE_PANEL_ACTIVE=${second#*=}
+  printf '%s\n%s\n' "$first" "$second" | cmp -s -- "$UPGRADE_DIR/services" - || return 1
+  if [[ "$UPGRADE_RUNTIME" == 0 && "$UPGRADE_SB_ACTIVE$UPGRADE_PANEL_ACTIVE" != 00 ]]; then return 1; fi
+  if [[ "$UPGRADE_MODE" == none && "$UPGRADE_RUNTIME" != 0 ]]; then return 1; fi
+  read -r UPGRADE_GENERATION < "$UPGRADE_DIR/generation" || return 1
+  [[ "$UPGRADE_GENERATION" =~ ^[0-9a-f]{40}$ ]] &&
+    printf '%s\n' "$UPGRADE_GENERATION" | cmp -s -- "$UPGRADE_DIR/generation" - || return 1
+  read -r UPGRADE_SOURCE < "$UPGRADE_DIR/source" || return 1
+  [[ "$UPGRADE_SOURCE" =~ ^[0-9a-f]{64}$ ]] &&
+    printf '%s\n' "$UPGRADE_SOURCE" | cmp -s -- "$UPGRADE_DIR/source" - || return 1
+  mapfile -d '' -t stored < "$UPGRADE_DIR/paths" || return 1
+  nodes=${stored[6]:-} nft_conf=${stored[10]:-}
+  upgrade_paths "$nodes" "$nft_conf" &&
+    printf '%s\0' "${UPGRADE_PATHS[@]}" | cmp -s -- "$UPGRADE_DIR/paths" - || return 1
+  [[ -x "$UPGRADE_DIR/snapshot/2" && -x "$UPGRADE_DIR/snapshot/3" && -f "$UPGRADE_DIR/snapshot/5" ]] || return 1
+  ! upgrade_exists "$UPGRADE_DIR/snapshot/7" && ! upgrade_exists "$UPGRADE_DIR/snapshot/9" || return 1
+  digest=$(upgrade_manifest | upgrade_hash_stream) && [[ "$digest" == "$expected_digest" ]]
+}
+
+upgrade_journal_layout() (
+  unset GLOBIGNORE
+  shopt -s dotglob nullglob
+  local entry
+  for entry in "$UPGRADE_DIR"/*; do
+    case "${entry##*/}" in
+      # The existing binary installers may chmod stage to 0755; it is inside
+      # the private 0700 journal and contains no copies of configuration.
+      stage) upgrade_owned "$entry" dir || return 1 ;;
+      snapshot) upgrade_owned "$entry" dir 700 || return 1 ;;
+      phase|paths|services|generation|source|context|.phase.????????) upgrade_owned "$entry" file 600 || return 1 ;;
+      *) return 1 ;;
+    esac
+  done
+)
+
+upgrade_read_phase() {
+  local version
+  upgrade_metadata phase 96 || return 1
+  IFS=' ' read -r version UPGRADE_PHASE UPGRADE_DIGEST < "$UPGRADE_DIR/phase" || return 1
+  [[ "$version" == sbx-upgrade-v1 ]] &&
+    printf '%s %s %s\n' "$version" "$UPGRADE_PHASE" "$UPGRADE_DIGEST" | cmp -s -- "$UPGRADE_DIR/phase" - || return 1
+  case "$UPGRADE_PHASE" in
+    staged) [[ "$UPGRADE_DIGEST" == - ]] ;;
+    dirty|committed|rolled-back) [[ "$UPGRADE_DIGEST" =~ ^[0-9a-f]{64}$ ]] ;;
+    *) return 1 ;;
+  esac
+}
+
+upgrade_discard_valid() (
+  UPGRADE_DIR="$UPGRADE_DISCARD"
+  upgrade_owned "$UPGRADE_DIR" dir 700 && upgrade_no_mounts "$UPGRADE_DIR" && upgrade_journal_layout || return 1
+  if upgrade_exists "$UPGRADE_DIR/phase"; then
+    upgrade_read_phase && [[ "$UPGRADE_PHASE" != dirty ]]
+  else
+    # The phase is removed last. After that, only an empty directory is valid.
+    unset GLOBIGNORE
+    shopt -s dotglob nullglob
+    local entries=("$UPGRADE_DIR"/*)
+    [[ ${#entries[@]} == 0 ]]
+  fi
+)
+
+upgrade_inspect() {
+  UPGRADE_DIR="$APP_DIR/.upgrade-transaction"
+  UPGRADE_DISCARD="$APP_DIR/.upgrade-transaction-discard"
+  UPGRADE_STATE=unknown UPGRADE_DIGEST=""
+  upgrade_parent_chain "$APP_DIR" allow-missing || return 1
+  if upgrade_exists "$UPGRADE_DISCARD"; then
+    ! upgrade_exists "$UPGRADE_DIR" && upgrade_discard_valid || return 1
+    UPGRADE_STATE=cleanup
+    return 0
+  fi
+  if ! upgrade_exists "$UPGRADE_DIR"; then UPGRADE_STATE=none; return 0; fi
+  upgrade_owned "$UPGRADE_DIR" dir 700 && upgrade_no_mounts "$UPGRADE_DIR" || return 1
+  if ! upgrade_exists "$UPGRADE_DIR/phase"; then UPGRADE_STATE=legacy; return 1; fi
+  upgrade_journal_layout && upgrade_read_phase || return 1
+  if [[ "$UPGRADE_PHASE" != staged ]]; then upgrade_bundle "$UPGRADE_DIGEST" || return 1; fi
+  UPGRADE_STATE="$UPGRADE_PHASE"
+}
+
+upgrade_begin() (
+  # Publish an already recognizable staged transaction as one rename. A kill
+  # before publication may leave only empty staging/metadata scratch, never a
+  # snapshot of live data or a journal that could be mistaken for an old one.
+  umask 077
+  local target="$UPGRADE_DIR"
+  UPGRADE_DIR=$(mktemp -d "$APP_DIR/.upgrade-init.XXXXXXXX") || return 1
+  trap '[[ "$UPGRADE_DIR" == "$target" ]] || rm -rf -- "$UPGRADE_DIR"' EXIT
+  mkdir -- "$UPGRADE_DIR/stage" "$UPGRADE_DIR/snapshot" && upgrade_phase staged &&
+    mv -T -- "$UPGRADE_DIR" "$target" || return 1
+  UPGRADE_DIR="$target"
+  upgrade_flush "$UPGRADE_DIR"
+)
+
+upgrade_cleanup() (
+  if [[ "$UPGRADE_STATE" != cleanup ]]; then
+    case "$UPGRADE_STATE" in staged|committed|rolled-back) ;; *) return 1 ;; esac
+    ! upgrade_exists "$UPGRADE_DISCARD" && upgrade_flush "$UPGRADE_DIR" &&
+      mv -T -- "$UPGRADE_DIR" "$UPGRADE_DISCARD" || return 1
+  fi
+  # A crash during recursive deletion leaves a cleanup tombstone, not a dirty
+  # transaction with mysteriously missing backup slots.
+  # Keep the terminal marker while deleting the snapshot. Never recursively
+  # remove an unrecognized discard directory, even if its name matches.
+  upgrade_discard_valid && upgrade_flush "$APP_DIR" || return 1
+  unset GLOBIGNORE
+  shopt -s dotglob nullglob
+  local entry
+  for entry in "$UPGRADE_DISCARD"/*; do
+    [[ "${entry##*/}" == phase ]] || rm -rf -- "$entry" || return 1
+  done
+  upgrade_flush "$UPGRADE_DISCARD" && rm -f -- "$UPGRADE_DISCARD/phase" &&
+    rmdir -- "$UPGRADE_DISCARD" && upgrade_flush "$APP_DIR"
+)
 
 upgrade_restore_path() {
   local backup="$1" item="$2" tmp
@@ -2556,41 +2993,156 @@ upgrade_restore_files() {
   return "$rc"
 }
 
-upgrade_restore() {
-  # A failed Go commit may have left its own recovery journal/guard. Preserve
-  # those exact files and the current binaries needed for explicit recovery.
+upgrade_restored_files_match() {
+  local item slot i want got
+  for i in "${!UPGRADE_PATHS[@]}"; do
+    item="${UPGRADE_PATHS[i]}" slot="$UPGRADE_DIR/snapshot/$i"
+    if upgrade_exists "$slot"; then
+      want=$(upgrade_tree "$slot" "$i" | upgrade_hash_stream) &&
+        got=$(upgrade_tree "$item" "$i" | upgrade_hash_stream) && [[ "$want" == "$got" ]] || return 1
+    else
+      ! upgrade_exists "$item" || return 1
+    fi
+  done
+}
+
+upgrade_runtime_matches() {
+  local mode="$UPGRADE_MODE" runtime="$UPGRADE_RUNTIME"
+  local UPGRADE_MODE UPGRADE_RUNTIME
+  upgrade_context && [[ "$mode:$runtime" == "$UPGRADE_MODE:$UPGRADE_RUNTIME" ]]
+}
+
+upgrade_snapshot_paths_match() {
+  # The sealed old backend and its panel input use fixed slots, never a command
+  # from metadata. The same check also accepts the newly installed pair.
+  local -a UPGRADE_PATHS
+  upgrade_read_config_paths "${1:-$UPGRADE_DIR/snapshot/2}" "${2:-$UPGRADE_DIR/snapshot/5}" &&
+    printf '%s\0' "${UPGRADE_PATHS[@]}" | cmp -s -- "$UPGRADE_DIR/paths" -
+}
+
+upgrade_recovery_blocked() {
   if upgrade_access_pending; then
     err "访问控制恢复未完成，保留隔离及升级备份；请先处理访问控制恢复"
-    return 1
+    return 0
   fi
-  upgrade_stop_consumers || return 1
-  upgrade_restore_files || return 1
-  if [[ "$INIT_SYS" == systemd ]] && sbx_host_runtime; then
-    systemctl daemon-reload || return 1
+  if upgrade_exists "$BIN_DIR/.sing-box-transaction"; then
+    err "内核升级恢复未完成；请先检查 $BIN_DIR/.sing-box-transaction"
+    return 0
   fi
-  "$CORE_BIN" version >/dev/null && "$SB_BIN" version >/dev/null || return 1
-  # Rebuild old runtime rules from restored configuration; never clear guard tables.
-  fw_apply || return 1
-  if [[ "$UPGRADE_SB_ACTIVE" == 1 ]]; then svc_do start sing-box || return 1; fi
-  if [[ "$UPGRADE_PANEL_ACTIVE" == 1 ]]; then svc_do start sbx-panel || return 1; fi
-  upgrade_health "$UPGRADE_SB_ACTIVE" "$UPGRADE_PANEL_ACTIVE"
+  return 1
 }
+
+upgrade_sync_live() {
+  # Live files may span the bin, config and unit filesystems. The final phase
+  # cannot become visible until their file contents and directory changes sync.
+  local item parent dev
+  local -A synced=()
+  for item in "${UPGRADE_PATHS[@]}"; do
+    parent="${item%/*}"
+    while [[ ! -d "$parent" && -n "$parent" ]]; do parent="${parent%/*}"; done
+    parent=${parent:-/}
+    dev=$(stat -c %d -- "$parent") || return 1
+    if [[ ! ${synced[$dev]+x} ]]; then
+      upgrade_flush "$parent" || return 1
+      synced[$dev]=1
+    fi
+  done
+}
+
+upgrade_restore() (
+  ! upgrade_recovery_blocked || return 1
+  command -v timeout >/dev/null || return 1
+  # Bound manager/backend waits without changing the installer's general svc_do.
+  systemctl() { upgrade_command systemctl "$@"; }
+  rc-service() { upgrade_command rc-service "$@"; }
+  panel_get() { upgrade_command "$CORE_BIN" config-get "$1"; }
+  local sb_active panel_active
+  upgrade_runtime_matches || { err "服务模式与升级时不一致，拒绝恢复"; return 1; }
+  upgrade_targets && upgrade_snapshot_paths_match && upgrade_flush "$UPGRADE_DIR" || {
+    err "升级快照或恢复目标未通过验证"
+    return 1
+  }
+  if [[ "$UPGRADE_RUNTIME" == 1 ]]; then upgrade_stop_consumers || return 1; fi
+  ! upgrade_recovery_blocked || return 1
+  upgrade_targets && upgrade_restore_files && upgrade_restored_files_match || return 1
+  if [[ "$UPGRADE_MODE" == systemd && "$UPGRADE_RUNTIME" == 1 ]]; then systemctl daemon-reload || return 1; fi
+  upgrade_command "$CORE_BIN" version >/dev/null && upgrade_command "$SB_BIN" version >/dev/null || return 1
+  if [[ "$UPGRADE_RUNTIME" == 1 ]]; then
+    upgrade_command "$SB_BIN" check -c "$SB_CONF" || return 1
+    # Rebuild previous runtime rules from restored configuration; never clear guards.
+    ! upgrade_recovery_blocked && upgrade_command "$CORE_BIN" apply || return 1
+    ! upgrade_recovery_blocked || return 1
+    if [[ "$UPGRADE_SB_ACTIVE" == 1 ]]; then svc_do start sing-box || return 1; fi
+    ! upgrade_recovery_blocked || return 1
+    if [[ "$UPGRADE_PANEL_ACTIVE" == 1 ]]; then svc_do start sbx-panel || return 1; fi
+    upgrade_health "$UPGRADE_SB_ACTIVE" "$UPGRADE_PANEL_ACTIVE" legacy || return 1
+    sb_active=$(upgrade_service_state sing-box) && panel_active=$(upgrade_service_state sbx-panel) &&
+      [[ "$sb_active:$panel_active" == "$UPGRADE_SB_ACTIVE:$UPGRADE_PANEL_ACTIVE" ]] || return 1
+  fi
+  ! upgrade_recovery_blocked && upgrade_sync_live && upgrade_phase rolled-back "$UPGRADE_DIGEST"
+)
+
+upgrade_report_status() {
+  local rc=0
+  upgrade_inspect || rc=1
+  printf 'state=%s\n' "$UPGRADE_STATE"
+  case "$UPGRADE_STATE" in
+    dirty|committed|rolled-back)
+      printf 'generation=%s\nsource-sha256=%s\nsing-box=%s\nsbx-panel=%s\n' \
+        "$UPGRADE_GENERATION" "$UPGRADE_SOURCE" "$UPGRADE_SB_ACTIVE" "$UPGRADE_PANEL_ACTIVE" ;;
+  esac
+  if [[ "$UPGRADE_STATE" != none ]] && upgrade_access_pending; then printf 'access-recovery=pending\n'; fi
+  return "$rc"
+}
+
+upgrade_recover_locked() {
+  upgrade_inspect || die "升级事务格式过旧、不完整或不可信；保留备份：$UPGRADE_DIR"
+  if [[ "$UPGRADE_STATE" == none ]]; then ok "没有需要恢复的升级事务"; return 0; fi
+  ! upgrade_recovery_blocked || return 1
+  if [[ "$UPGRADE_STATE" == dirty ]]; then
+    detect_platform
+    if ! upgrade_restore; then die "无法确认回滚完成；保留备份：$UPGRADE_DIR"; fi
+    UPGRADE_STATE=rolled-back
+    ok "已恢复原文件并验证升级前的服务状态"
+  fi
+  upgrade_cleanup || die "无法清除升级恢复文件；保留在 $UPGRADE_DIR 或 $UPGRADE_DISCARD"
+}
+
+upgrade_recovery_status() {
+  [[ $# == 0 ]] || die "用法: sbx --upgrade-status"
+  require_root
+  upgrade_with_lock upgrade_report_status
+}
+
+upgrade_recovery_restore() {
+  [[ $# == 0 ]] || die "用法: sbx --recover-upgrade"
+  require_root
+  upgrade_with_lock upgrade_recover_locked
+}
+
+# Short aliases kept for main's early, offline dispatch.
+upgrade_status() { upgrade_recovery_status "$@"; }
+upgrade_recover() { upgrade_recovery_restore "$@"; }
 
 upgrade_exit() {
   local rc="$1"
   trap - EXIT
   trap '' HUP INT TERM
-  if [[ "$UPGRADE_COMMITTED" == 1 || "$UPGRADE_DIRTY" == 0 ]]; then
-    if ! rm -rf -- "$UPGRADE_DIR"; then warn "无法清除升级工作目录：$UPGRADE_DIR"; fi
-    if [[ "$rc" == 0 && "$UPGRADE_COMMITTED" == 1 ]]; then ok "升级完成 → v$APP_VERSION ($DIST_SHA)"; fi
-  else
+  if [[ "$UPGRADE_REQUIRE_EXPLICIT" == 1 ]] || ! upgrade_inspect; then
+    err "无法确认升级事务状态；保留备份：$UPGRADE_DIR"
+    [[ "$rc" != 0 ]] || rc=1
+  elif [[ "$UPGRADE_STATE" == dirty ]]; then
     [[ "$rc" != 0 ]] || rc=1
     if upgrade_restore; then
       err "升级失败；已恢复原文件并验证升级前的服务状态"
-      rm -rf -- "$UPGRADE_DIR" || warn "无法清除升级备份：$UPGRADE_DIR"
+      UPGRADE_STATE=rolled-back
+      upgrade_cleanup || warn "无法清除升级备份：$UPGRADE_DIR 或 $UPGRADE_DISCARD"
     else
       err "升级失败，且无法确认回滚完成；保留备份：$UPGRADE_DIR"
     fi
+  else
+    upgrade_cleanup || warn "无法清除升级工作目录：$UPGRADE_DIR 或 $UPGRADE_DISCARD"
+    if [[ "$rc" == 0 && "$UPGRADE_STATE" == committed ]]; then ok "升级完成 → v$APP_VERSION ($DIST_SHA)"; fi
   fi
   exit "$rc"
 }
@@ -2604,8 +3156,8 @@ stage_upgrade_binaries() {
   cur_sb=$("$old_sb" version) || die "无法运行已安装的 sing-box"
   read -r _ _ cur_sb _ <<< "$cur_sb"
   sb_version_key "$cur_sb" >/dev/null || die "无法识别已安装 sing-box 的版本"
-  if [[ -z "$SB_VERSION_PIN" ]] && ! sb_version_ge "$cur_sb" "$SB_VERSION_DEFAULT"; then
-    info "sing-box 内核 $cur_sb 低于发布基线 $SB_VERSION_DEFAULT，随升级更新内核..."
+  if sb_kernel_needs_change "$cur_sb"; then
+    info "sing-box 内核 $cur_sb 不符合所选版本 ${SB_VERSION_PIN:-$SB_VERSION_DEFAULT}，将校验并切换..."
     install_sing_box force stage
   fi
 }
@@ -2641,19 +3193,23 @@ upgrade_replace() ( # same-filesystem rename without truncating the running file
 )
 
 apply_update() {
-  local force="$1" nodes nft_conf
+  local force="$1" digest
   [[ -f "$PANEL_CONF" && -x "$CORE_BIN" && -x "$SB_BIN" ]] || die "未检测到完整 SBX 安装，无法升级"
   upgrade_access_pending && die "存在未完成的访问控制事务，拒绝升级"
   [[ ! -e "$BIN_DIR/.sing-box-transaction" && ! -L "$BIN_DIR/.sing-box-transaction" ]] \
     || die "存在未完成的内核升级，请先检查 $BIN_DIR/.sing-box-transaction"
-  UPGRADE_DIR="$APP_DIR/.upgrade-transaction"
-  mkdir -m 0700 -- "$UPGRADE_DIR" || die "无法创建升级目录（如有上次保留的备份，请先检查 $UPGRADE_DIR）"
-  UPGRADE_DIRTY=0 UPGRADE_COMMITTED=0
+  upgrade_inspect && [[ "$UPGRADE_STATE" == none ]] \
+    || die "存在或无法验证上次升级事务，请先检查 $UPGRADE_DIR（--upgrade-status）"
+  command -v timeout >/dev/null && upgrade_context && upgrade_read_config_paths "$CORE_BIN" "$PANEL_CONF" &&
+    upgrade_targets || die "无法验证升级配置、路径或服务模式，拒绝升级"
+  UPGRADE_SOURCE=$(sha256_of "${BASH_SOURCE[0]}") && [[ "$UPGRADE_SOURCE" =~ ^[0-9a-f]{64}$ ]] &&
+    [[ "$UPGRADE_SOURCE" == "${SBX_SCRIPT_SHA256:-$UPGRADE_SOURCE}" ]] || die "无法记录已验证的升级脚本哈希"
+  UPGRADE_REQUIRE_EXPLICIT=0
+  upgrade_begin || die "无法建立持久升级事务，请先检查 $UPGRADE_DIR"
   trap 'upgrade_exit "$?"' EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  mkdir -- "$UPGRADE_DIR/stage" "$UPGRADE_DIR/snapshot"
   stage_upgrade_binaries
   if [[ "$force" != --force && ! -f "$UPGRADE_DIR/stage/sing-box" ]] \
      && cmp -s -- "${BASH_SOURCE[0]}" "$SELF_PATH" && cmp -s -- "$UPGRADE_DIR/stage/sbx-core" "$CORE_BIN"; then
@@ -2661,36 +3217,22 @@ apply_update() {
     return 0
   fi
   upgrade_preflight
-  nodes=$(panel_get nodes_file)
-  nft_conf=$(panel_get nft_conf)
-  [[ "$nodes" == /* && "$nft_conf" == /* ]] || die "无法确定节点或计数配置路径，拒绝升级"
-  # The rules cache lives next to sing-box config; do not include SQLite or Go's
-  # access recovery journals/backups in the installer snapshot.
-  UPGRADE_PATHS=("$SELF_PATH" "$CMD_PATH" "$CORE_BIN" "$SB_BIN" "$BIN_DIR/libcronet.so"
-    "$PANEL_CONF" "$nodes" "$nodes.candidate" "$SB_CONF" "$SB_CONF.candidate"
-    "$nft_conf" "$APP_DIR/policy.nft" "$SB_DIR/rulesets")
-  if [[ -z "${SBX_NO_SERVICE:-}" ]]; then
-    case "$INIT_SYS" in
-      systemd) UPGRADE_PATHS+=("$UNIT_DIR/sing-box.service" "$UNIT_DIR/sbx-panel.service" "$UNIT_DIR/sbx-firewall.service") ;;
-      openrc) UPGRADE_PATHS+=("$INIT_DIR/sing-box" "$INIT_DIR/sbx-panel" "$INIT_DIR/sbx-firewall") ;;
-      *) die "不支持的服务管理器，无法验证升级" ;;
-    esac
-  fi
-  # Existing candidates can be evidence of an unfinished operation. Do not
-  # stage over them or try to guess which generation of files is authoritative.
-  [[ ! -e "$nodes.candidate" && ! -L "$nodes.candidate" && ! -e "$SB_CONF.candidate" && ! -L "$SB_CONF.candidate" ]] \
+  # Preexisting candidates are evidence of a separate unfinished operation.
+  ! upgrade_exists "${UPGRADE_PATHS[7]}" && ! upgrade_exists "$SB_CONF.candidate" \
     || die "存在未提交的节点候选文件，拒绝升级"
   UPGRADE_SB_ACTIVE=0 UPGRADE_PANEL_ACTIVE=0
-  if svc_do status sing-box; then UPGRADE_SB_ACTIVE=1; fi
-  if svc_do status sbx-panel; then UPGRADE_PANEL_ACTIVE=1; fi
-  # Replacing an aliased config or unit could change an unsnapshotted target.
-  local item
-  for item in "${UPGRADE_PATHS[@]}"; do
-    [[ ! -L "$item" ]] || die "不支持以符号链接保存升级文件：$item"
-  done
-  upgrade_snapshot || die "无法完整保存升级前的文件，取消升级"
-  printf '%s\n' "$DIST_SHA" > "$UPGRADE_DIR/generation" || die "无法记录升级目标，取消升级"
-  UPGRADE_DIRTY=1
+  if [[ "$UPGRADE_RUNTIME" == 1 ]]; then
+    UPGRADE_SB_ACTIVE=$(upgrade_service_state sing-box) && UPGRADE_PANEL_ACTIVE=$(upgrade_service_state sbx-panel) ||
+      die "无法确认升级前的服务状态"
+  fi
+  # No installed file or service is touched until this rollback point is durable.
+  upgrade_targets && upgrade_snapshot && upgrade_snapshot_paths_match &&
+    digest=$(upgrade_manifest | upgrade_hash_stream) && [[ "$digest" =~ ^[0-9a-f]{64}$ ]] &&
+    upgrade_bundle "$digest" || die "无法完整保存升级前的文件，取消升级"
+  UPGRADE_REQUIRE_EXPLICIT=1
+  upgrade_phase dirty "$digest" || die "无法持久记录升级恢复点；保留备份"
+  UPGRADE_REQUIRE_EXPLICIT=0
+  ! upgrade_recovery_blocked || die "存在其他未完成的恢复事务，拒绝升级"
   upgrade_stop_consumers || die "无法停止现有服务，取消升级"
   upgrade_replace "$UPGRADE_DIR/stage/sbx-core" "$CORE_BIN" 0755 || die "无法替换 sbx-core"
   if [[ -f "$UPGRADE_DIR/stage/sing-box" ]]; then
@@ -2706,13 +3248,14 @@ apply_update() {
     sb_version_key "$kernel_version" >/dev/null || die "升级后 sing-box 版本输出无效"
     "$SB_BIN" check -c "$SB_CONF" || die "升级后 sing-box 配置校验失败"
   fi
-  "$CORE_BIN" config-migrate >/dev/null
-  setup_services update
+  "$CORE_BIN" config-migrate >/dev/null || die "升级后配置迁移失败"
+  upgrade_snapshot_paths_match "$CORE_BIN" "$PANEL_CONF" && upgrade_targets || die "升级后配置路径超出恢复范围"
+  setup_services update || die "升级后服务配置失败"
   # Managed ruleset/commit calls may access configured paths or touch nftables.
   if sbx_host_runtime; then
-    core_node rulesets >/dev/null
-    core_node sync >/dev/null
-    commit_node >/dev/null
+    core_node rulesets >/dev/null || die "升级后规则集更新失败"
+    core_node sync >/dev/null || die "升级后节点暂存失败"
+    commit_node >/dev/null || die "升级后节点提交失败"
   fi
   if sbx_host_runtime; then
     if ! svc_do status sing-box; then
@@ -2723,8 +3266,12 @@ apply_update() {
     upgrade_health 1 1 || die "升级后服务健康检查失败"
   fi
   install_self
-  # The EXIT handler owns backup cleanup and emits the success message.
-  UPGRADE_COMMITTED=1
+  ! upgrade_recovery_blocked || die "存在未完成的恢复事务，拒绝提交升级"
+  # A failure to confirm the final marker is ambiguous: let explicit recovery
+  # inspect what survived, rather than starting another mutation from the trap.
+  UPGRADE_REQUIRE_EXPLICIT=1
+  upgrade_sync_live && upgrade_phase committed "$digest" || die "无法持久记录升级完成"
+  UPGRADE_REQUIRE_EXPLICIT=0
 }
 
 do_install() {
@@ -2763,29 +3310,29 @@ do_install() {
   # 全新安装的计数规则应用失败必须让用户知道，不能静默带过
   fw_apply || warn "计数规则应用失败，流量统计暂不可用；可在菜单中重试"
 
-  # 面板必须真的进入 active 才算安装成功。systemd 沙箱配置错误（例如
-  # ReadWritePaths 指向不存在的路径）在老 systemd 上会让服务无限重启，
-  # 而 `systemctl restart` 仍返回 0——不显式校验就会"安装完成"但面板是红的。
-  if sbx_host_runtime && ! wait_service_active sbx-panel 10; then
-    err "面板服务未能进入运行状态（当前: $(svc_do status sbx-panel 2>&1 || echo 未运行)）"
-    err "  排查：journalctl -u sbx-panel -n 50 --no-pager"
-    err "  若看到 status=226/NAMESPACE：说明服务沙箱路径与实际不符（多为路径不存在）"
-    warn "其它组件已安装完成；面板修好后运行 sbx 即可，或重新执行安装脚本"
+  if sbx_host_runtime && ! upgrade_health 1 1; then
+    err "安装未完成：sing-box 或流量面板未就绪。配置已保留，请检查服务日志。"
+    return 1
   fi
 
   local nnum
   nnum=$(core_node count)
 
   banner
-  ok "安装完成"
+  if sbx_host_runtime; then ok "安装完成"; else ok "配置已准备完成（未启动服务）"; fi
   hr
   if [[ "$nnum" == "0" ]]; then
     printf '%s还没有任何节点。%s打开面板「配置」页并点击「添加节点」即可创建。\n' "$C_B" "$C_RESET"
-  else
+  elif [[ -t 0 && -t 1 && -z "${SBX_NONINTERACTIVE:-}" ]]; then
     printf '%s节点分享链接%s\n' "$C_B" "$C_RESET"
     core_node links --host "$host" || true
   fi
-  show_panel_info
+  if [[ -t 0 && -t 1 && -z "${SBX_NONINTERACTIVE:-}" ]]; then
+    show_panel_info
+  else
+    printf '  面板地址: %s\n' "$(panel_url)"
+    info "未在安装输出中显示令牌；运行 sbx 后在面板设置中查看"
+  fi
   printf '\n%s提示%s\n' "$C_B" "$C_RESET"
   printf '  · 随时运行 %ssbx%s 打开管理菜单\n' "$C_CYAN" "$C_RESET"
   printf '  · 首次使用请打开面板「配置」页添加节点\n'
@@ -2794,8 +3341,8 @@ do_install() {
   fi
   printf '  · 只向需要的来源开放节点端口；不要在云防火墙或安全组中公开明文面板端口。\n'
   echo
-  if [[ ! -t 0 ]]; then
-    printf '%s管道运行模式下不进入交互菜单，安装已完成。运行 sbx 打开菜单设置运维，添加节点请打开面板「配置」页。%s\n' "$C_DIM" "$C_RESET"
+  if [[ ! -t 0 || ! -t 1 || -n "${SBX_NONINTERACTIVE:-}" ]]; then
+    info "非交互模式不进入菜单。运行 sbx 打开管理菜单。"
     return 0
   fi
   pause
@@ -2813,6 +3360,8 @@ main() {
     --clear-firewall) require_root; if sbx_host_runtime; then "$CORE_BIN" clear; fi; exit $? ;;
     --panel-url) panel_url; exit 0 ;;
     --show) "$CORE_BIN" show; exit 0 ;;
+    --upgrade-status) shift; upgrade_status "$@"; exit $? ;;
+    --recover-upgrade) shift; upgrade_recover "$@"; exit $? ;;
     --update|update|upgrade) do_update "${2:-}"; exit $? ;;
     --apply-update|--install-dist)
       [[ -n "${SBX_SCRIPT_SHA256:-}" && -n "${2:-}" ]] || die "内部命令需要已验证的固定分发提交；请使用 --update"
@@ -2820,7 +3369,7 @@ main() {
       detect_platform
       set_dist_pin "$2"
       if [[ "$1" == --apply-update ]]; then
-        sbx_lock apply_update "${3:-}"
+        upgrade_with_lock apply_update "${3:-}"
       else
         [[ ! -f "$PANEL_CONF" || ! -x "$SB_BIN" ]] || die "已安装 SBX，请使用 --update"
         do_install
@@ -2841,6 +3390,8 @@ SBX_RAW_URL 仅为旧版保留，安装及升级不会从它下载。
 选项:
   --update           在线升级到最新版本（保留节点与流量历史）
   --update --force   强制重装固定分发版本
+  --upgrade-status   查看中断的升级事务
+  --recover-upgrade  显式恢复中断的升级事务
   --show             命令行查看流量统计
   --panel-url        输出面板访问地址
   --apply-firewall   重建流量计数规则
