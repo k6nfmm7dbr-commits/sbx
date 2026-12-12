@@ -1,0 +1,1 @@
+{"name":"sbx-access-ui-tests","private":true,"scripts":{"test":"node access_ui_test.js && node panel_ui_test.js"},"devDependencies":{"jsdom":"26.1.0"}}

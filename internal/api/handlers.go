@@ -1,0 +1,388 @@
+package api
+
+import (
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/k6nfmm7dbr-commits/sbx/internal/geo"
+	"github.com/k6nfmm7dbr-commits/sbx/internal/nodes"
+	"github.com/k6nfmm7dbr-commits/sbx/internal/traffic"
+)
+
+// qsGet 模拟 Python parse_qs 的行为：空值参数视为未提供。
+func qsGet(r *http.Request, key string) string {
+	vals := r.URL.Query()[key]
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func validDailyScope(scope string) bool {
+	if scope == "" {
+		return true
+	}
+	if !strings.HasPrefix(scope, "node:") {
+		return false
+	}
+	rawID := strings.TrimPrefix(scope, "node:")
+	if len(rawID) == 0 || len(rawID) > 18 {
+		return false
+	}
+	for i := 0; i < len(rawID); i++ {
+		if rawID[i] < '0' || rawID[i] > '9' {
+			return false
+		}
+	}
+	id, err := strconv.ParseUint(rawID, 10, 64)
+	return err == nil && id > 0
+}
+
+// handleAPI 处理 /api/* 路由（统一鉴权）。
+func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, route string) {
+	if !s.authorized(r) {
+		s.sendJSON(w, r, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+
+	// Origin/Referer 校验只保护已鉴权 API 的状态变更方法；GET/HEAD 轮询、SSE 不受影响。
+	// 默认按 host:port 严格比较；反代改写 Host 的部署需显式配置 trusted_origin。
+	if isUnsafeMethod(r.Method) && !s.originAllowed(r) {
+		auditEvent(r, "cross_site_request_blocked", "rejected", originAuditFields(r)...)
+		rid := requestID(r)
+		s.sendJSON(w, r, http.StatusForbidden, map[string]any{
+			"error": originErrorText, "error_code": codeCrossSiteBlocked, "request_id": rid,
+		})
+		return
+	}
+
+	switch route {
+	case "/api/logout":
+		if r.Method != http.MethodPost {
+			s.sendJSON(w, r, http.StatusNotFound, map[string]string{"error": "not found"})
+			return
+		}
+		s.handleLogout(w, r)
+
+	case "/api/summary":
+		s.serveCachedJSON(w, r, codeSummaryFailed, s.cacheKey("summary"), func() (any, error) {
+			sum, err := traffic.BuildSummary(s.cfg, s.db.DB, s.src)
+			if err != nil {
+				return nil, err
+			}
+			s.attachPolicyToSummary(sum)
+			return sum, nil
+		})
+
+	case "/api/live":
+		s.serveCachedJSON(w, r, codeLiveFailed, s.cacheKey("live"), func() (any, error) {
+			live, err := traffic.BuildLive(s.cfg, s.db.DB, s.src)
+			if err != nil {
+				return nil, err
+			}
+			s.attachPolicyToLive(live)
+			return live, nil
+		})
+
+	case "/api/events":
+		s.handleEvents(w, r)
+
+	case "/api/rule-data":
+		s.handleRuleData(w, r)
+
+	case "/api/access-options":
+		s.handleAccessOptions(w, r)
+
+	case "/api/rulesets":
+		// 规则集清单：供节点编辑页渲染「只允许访问」多选。
+		s.handleRuleSets(w, r)
+
+	case "/api/provinces":
+		// 省份清单：供节点编辑页渲染「限制来源省份」多选。
+		// 只是静态名单（34 个省级行政区），不含任何 GeoIP 数据本身。
+		s.sendJSON(w, r, http.StatusOK, map[string]any{"provinces": geo.Names()})
+
+	case "/api/node-domains":
+		// 某节点访问过的域名及各自的流量（按流量倒序）。
+		s.handleNodeDomains(w, r)
+
+	case "/api/daily":
+		daysRaw := qsGet(r, "days")
+		days := 30
+		if daysRaw != "" {
+			n, err := strconv.Atoi(daysRaw)
+			if err != nil {
+				// 用户参数错误是 400，不是 500（内部错误）。
+				s.sendJSON(w, r, http.StatusBadRequest,
+					map[string]string{"error": "invalid literal for int(): " + strconv.Quote(daysRaw)})
+				return
+			}
+			days = n
+		}
+		if days < 1 {
+			days = 1
+		}
+		if days > 365 {
+			days = 365
+		}
+		scope := qsGet(r, "scope")
+		if !validDailyScope(scope) {
+			s.sendJSON(w, r, http.StatusBadRequest, map[string]any{
+				"error":      "scope must be empty or node:<positive integer>",
+				"error_code": codeInvalidScope, "request_id": requestID(r),
+			})
+			return
+		}
+		s.serveCachedJSON(w, r, codeDailyFailed,
+			s.cacheKey("daily", strconv.Itoa(days), scope), func() (any, error) {
+				rows, err := traffic.QDaily(s.db.DB, days, scope)
+				if err != nil {
+					return nil, err
+				}
+				if rows == nil {
+					rows = []traffic.DailyRow{}
+				}
+				return map[string]any{"days": rows}, nil
+			})
+
+	case "/api/nodes":
+		if r.Method == http.MethodPost {
+			s.createNode(w, r)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			s.sendJSON(w, r, http.StatusNotFound, map[string]string{"error": "not found"})
+			return
+		}
+		// 节点管理列表必须在重复端口的历史坏数据下仍可打开，否则用户既看不到
+		// 冲突节点也无法用 UI 修复。这里只放宽端口唯一性；文件结构、id、端口范围、
+		// type 仍严格校验。策略 enforcement 与所有最终候选继续使用严格唯一端口校验。
+		list, err := nodes.LoadPanelNodesRepair(s.cfg.NodesFile)
+		if err != nil {
+			s.failUnavailable(w, r, codeNodesFileUnavailable, "", "节点配置文件不可用", err)
+			return
+		}
+		public := nodes.PublicNodes(list)
+		conflicts := nodes.PortConflicts(list)
+		for i := range public {
+			public[i].PortConflictWith = conflicts[public[i].ID]
+		}
+		if s.policy != nil {
+			states, _ := s.policy.Snapshot()
+			for i := range public {
+				if st, ok := states[strconv.FormatInt(public[i].ID, 10)]; ok {
+					public[i].Paused = st.Paused
+					public[i].IPLimitOn = st.IPLimitOn
+					public[i].IPLimitMax = st.IPLimitMax
+					public[i].RateLimitOn = st.RateLimitOn
+					public[i].RateLimitMbps = st.RateLimitMbps
+				}
+			}
+		}
+		s.sendJSON(w, r, http.StatusOK, map[string]any{"nodes": public})
+
+	case "/api/export":
+		s.handleExport(w, r)
+
+	default:
+		if handled := s.tryNodeAdminRoute(w, r, route); handled {
+			return
+		}
+		// 策略子路由：/api/nodes/<id>/{policy|active-ips|ip-state}
+		if handled := s.tryPolicyRoute(w, r, route); handled {
+			return
+		}
+		s.sendJSON(w, r, http.StatusNotFound, map[string]string{"error": "not found"})
+	}
+}
+
+// attachPolicyToSummary 把策略状态合并进 summary 的节点列表（供前端卡片展示）。
+func (s *Server) attachPolicyToSummary(sum *traffic.Summary) {
+	if s.policy == nil {
+		return
+	}
+	// enforcement 错误（如 nft 应用失败）必须透出给面板，
+	// 策略 API 校验 nodes.json 不可用时必须正确报告文件问题，而非误报节点不存在。
+	sum.PolicyError = s.policy.LastError()
+	states, _ := s.policy.Snapshot()
+	for i := range sum.Nodes {
+		id := strconv.FormatInt(toI64(sum.Nodes[i].ID), 10)
+		st, ok := states[id]
+		if !ok {
+			continue
+		}
+		sum.Nodes[i].Paused = st.Paused
+		sum.Nodes[i].IPLimitOn = st.IPLimitOn
+		sum.Nodes[i].IPLimitMax = st.IPLimitMax
+		sum.Nodes[i].ActiveIPs = st.ActiveIPs
+		if st.IPLimitOn {
+			sum.Nodes[i].IPLimitState = st.IPLimitState
+		}
+		sum.Nodes[i].RateLimitOn = st.RateLimitOn
+		if st.RateLimitOn {
+			sum.Nodes[i].RateLimitMbps = st.RateLimitMbps
+		}
+	}
+}
+
+func toI64(v any) int64 {
+	switch t := v.(type) {
+	case int64:
+		return t
+	case int:
+		return int64(t)
+	case float64:
+		return int64(t)
+	case json.Number:
+		n, _ := t.Int64()
+		return n
+	case string:
+		n, _ := strconv.ParseInt(t, 10, 64)
+		return n
+	default:
+		return 0
+	}
+}
+
+// attachPolicyToLive 把策略状态（在线 IP 数 + IP 限制）合并进 live 的节点列表。
+// 连接数始终由 traffic.Collector 的 socket 统计结果提供；不能在这里用策略模块
+// 的按 IP 聚合结果覆盖，否则同一 NAT IP 下的多条 TCP 会被错误压成 1。
+func (s *Server) attachPolicyToLive(live *traffic.Live) {
+	if s.policy == nil {
+		return
+	}
+	states, _ := s.policy.Snapshot()
+	for i := range live.Nodes {
+		id := strconv.FormatInt(toI64(live.Nodes[i].ID), 10)
+		if st, ok := states[id]; ok {
+			live.Nodes[i].Paused = st.Paused
+			live.Nodes[i].ActiveIPs = st.ActiveIPs
+			live.Nodes[i].IPLimitOn = st.IPLimitOn
+			live.Nodes[i].IPLimitMax = st.IPLimitMax
+		}
+	}
+}
+func (s *Server) tryPolicyRoute(w http.ResponseWriter, r *http.Request, route string) bool {
+	prefix := "/api/nodes/"
+	if !strings.HasPrefix(route, prefix) {
+		return false
+	}
+	rest := route[len(prefix):]
+	// rest 形如 "<id>/policy"、"<id>/active-ips" 或 "<id>/ip-state"
+	slash := strings.IndexByte(rest, '/')
+	if slash < 0 {
+		return false
+	}
+	idStr := rest[:slash]
+	sub := rest[slash+1:]
+	if sub != "policy" && sub != "active-ips" && sub != "ip-state" {
+		return false
+	}
+	s.handlePolicyAPI(w, r, idStr, sub)
+	return true
+}
+func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
+	auditResult := "failure"
+	defer func() { auditEvent(r, "csv_export", auditResult) }()
+	// 流式导出：逐行从数据库读、逐行写响应，不在内存里攒整份 CSV。
+	// daily 表无清理策略、随运行年限增长（50 节点 × 3 年 ≈ 5.5 万行），
+	// 旧实现「全表读进 []exportRow + strings.Builder 拼完再写」在大库上有
+	// 数 MB 到数十 MB 的瞬时内存尖峰；流式后驻留内存与单行等价。
+	//
+	// 分批查询：库连接池只有 1 条连接（见 database.SetMaxOpenConns 的注释），
+	// 一条不关的 rows 会把它占满，慢客户端下载期间采集入账、策略 reconcile
+	// 全部排队。按 LIMIT/OFFSET 分批，每批读完立即 Close 归还连接——daily
+	// 主键是 (day, scope)，ORDER BY + OFFSET 分页是稳定的。
+
+	w.Header().Set("Content-Disposition", "attachment; filename=sbx-traffic.csv")
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	// 流式响应也复用普通响应的统一安全头（含 SecureCookie 模式的 HSTS）。
+	s.securityHeaders(w.Header())
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		auditResult = "success"
+		return
+	}
+
+	var buf [512]byte
+	line := buf[:0]
+	writeLine := func(b []byte) bool {
+		if _, err := w.Write(b); err != nil {
+			return false // 客户端断开等：停止导出，错误随连接终止呈现
+		}
+		return true
+	}
+	line = append(line[:0], "day,scope,rx_bytes,tx_bytes,rx_pkts,tx_pkts\n"...)
+	if !writeLine(line) {
+		return
+	}
+
+	const batchSize = 1000
+	exportBatch := func(offset int) (int, bool) {
+		rows, err := s.db.QueryContext(r.Context(),
+			"SELECT day,scope,rx,tx,rx_pkts,tx_pkts FROM daily ORDER BY day,scope LIMIT ? OFFSET ?",
+			batchSize, offset)
+		if err != nil {
+			slog.Warn("CSV 导出查询中断", "error_code", codeExportFailed, "offset", offset, "err", err)
+			return 0, false
+		}
+		defer rows.Close()
+		n := 0
+		for rows.Next() {
+			var e exportRow
+			if err := rows.Scan(&e.day, &e.scope, &e.rx, &e.tx, &e.rxPkts, &e.txPkts); err != nil {
+				// 响应头已发出，无法改写状态码：截断输出即"导出不完整"，
+				// CSV 语义上比 500 更诚实（客户端拿到的就是残缺文件）。
+				slog.Warn("CSV 导出扫描中断", "error_code", codeExportFailed, "err", err)
+				return 0, false
+			}
+			line = line[:0]
+			line = appendCSVField(line, e.day)
+			line = append(line, ',')
+			line = appendCSVField(line, e.scope)
+			line = append(line, ',')
+			line = strconv.AppendInt(line, e.rx, 10)
+			line = append(line, ',')
+			line = strconv.AppendInt(line, e.tx, 10)
+			line = append(line, ',')
+			line = strconv.AppendInt(line, e.rxPkts, 10)
+			line = append(line, ',')
+			line = strconv.AppendInt(line, e.txPkts, 10)
+			line = append(line, '\n')
+			if !writeLine(line) {
+				return 0, false
+			}
+			n++
+		}
+		if err := rows.Err(); err != nil {
+			// QueryContext 会在请求断开时取消；客户端断开导致的取消无需再记成服务错误。
+			if r.Context().Err() == nil {
+				slog.Warn("CSV 导出查询中断", "error_code", codeExportFailed, "err", err)
+			}
+			return 0, false
+		}
+		return n, true
+	}
+	for offset := 0; ; offset += batchSize {
+		n, ok := exportBatch(offset)
+		if !ok {
+			return
+		}
+		if n < batchSize { // 最后一批：不足即到表尾
+			break
+		}
+	}
+	auditResult = "success"
+}
+
+type exportRow struct {
+	day, scope string
+	rx, tx     int64
+	rxPkts     int64
+	txPkts     int64
+}

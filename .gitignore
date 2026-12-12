@@ -1,0 +1,22 @@
+# 系统安装目录
+/etc/sbx/
+/etc/sing-box/
+
+# 本地测试产物
+/tmp/
+*.db
+*.db-wal
+*.db-shm
+traffic.db
+
+# 证书与密钥（绝不入库）
+*.pem
+*.key
+certs/
+
+# 编辑器
+.DS_Store
+*.swp
+dist/
+/tests/node_modules/
+/scripts/__pycache__/

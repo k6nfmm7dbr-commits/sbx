@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Generate the offline province IPv4 table from a verified complete ip2region source.
+
+Default snapshot: lionsoul2014/ip2region f8410adb250b075c20f4c6f463c4b52b821a7970.
+Download data/ipv4_source.txt at that immutable revision, then run:
+  python3 scripts/gen-province-cidr.py ipv4_source.txt --output internal/geo/province_data.go
+
+No runtime downloads. A different snapshot requires explicit commit/hash/bytes/records.
+The parser requires a canonical, contiguous partition of the entire IPv4 space;
+nonempty provinces alone are NOT evidence that a download is complete.
+"""
+
+import argparse
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import socket
+import sys
+import tempfile
+
+SOURCE_COMMIT = "f8410adb250b075c20f4c6f463c4b52b821a7970"
+SOURCE_SHA256 = "81b9a4c7641eb1da98faf89cf6a34510dcefe2743d1b3c11b98060ec77ea47a7"
+SOURCE_BYTES = 36682637
+SOURCE_RECORDS = 516862
+SOURCE_GIT_BLOB = "b3062cbaaa09880051587d27f0c8b70b66a0b0f1"
+GENERATOR_VERSION = "province-cidr-v2"
+
+# 面板展示顺序：华北、东北、华东、华中、华南、西南、西北、港澳台。
+ORDER = [
+    "北京", "天津", "河北", "山西", "内蒙古",
+    "辽宁", "吉林", "黑龙江",
+    "上海", "江苏", "浙江", "安徽", "福建", "江西", "山东",
+    "河南", "湖北", "湖南",
+    "广东", "广西", "海南",
+    "重庆", "四川", "贵州", "云南", "西藏",
+    "陕西", "甘肃", "青海", "宁夏", "新疆",
+    "台湾", "香港", "澳门",
+]
+
+# ip2region 的省字段写法 → 面板短名。
+SHORT = {
+    "北京市": "北京", "天津市": "天津", "河北省": "河北", "山西省": "山西",
+    "内蒙古": "内蒙古", "辽宁省": "辽宁", "吉林省": "吉林", "黑龙江省": "黑龙江",
+    "上海市": "上海", "江苏省": "江苏", "浙江省": "浙江", "安徽省": "安徽",
+    "福建省": "福建", "江西省": "江西", "山东省": "山东", "河南省": "河南",
+    "湖北省": "湖北", "湖南省": "湖南", "广东省": "广东", "广西": "广西",
+    "海南省": "海南", "重庆市": "重庆", "四川省": "四川", "贵州省": "贵州",
+    "云南省": "云南", "西藏": "西藏", "陕西省": "陕西", "甘肃省": "甘肃",
+    "青海省": "青海", "宁夏": "宁夏", "新疆": "新疆", "台湾省": "台湾",
+    "香港特别行政区": "香港", "澳门特别行政区": "澳门",
+}
+
+
+def ipv4_number(text):
+    packed = socket.inet_aton(text)
+    if socket.inet_ntoa(packed) != text:
+        raise ValueError("noncanonical IPv4: " + text)
+    return int.from_bytes(packed, "big")
+
+
+def parse_source(path, expected_sha, expected_bytes, expected_records):
+    digest = hashlib.sha256()
+    size = 0
+    with open(path, "rb") as source:
+        while True:
+            chunk = source.read(1024 * 1024)
+            if not chunk:
+                break
+            size += len(chunk)
+            digest.update(chunk)
+    if size != expected_bytes or digest.hexdigest() != expected_sha:
+        raise ValueError("source bytes/SHA256 mismatch; partial or unverified source")
+    ranges = {p: [] for p in ORDER}
+    records = china_records = unknown_records = 0
+    previous = -1
+    with open(path, encoding="utf-8", newline="") as source:
+        for records, line in enumerate(source, 1):
+            parts = line.rstrip("\r\n").split("|")
+            if len(parts) != 7 or not all(parts):
+                raise ValueError(f"line {records}: expected seven nonempty fields")
+            try:
+                start, end = ipv4_number(parts[0]), ipv4_number(parts[1])
+            except (ValueError, OSError) as exc:
+                raise ValueError(f"line {records}: invalid IPv4") from exc
+            if start != previous + 1 or end < start:
+                raise ValueError(f"line {records}: gap, overlap, unsorted or reversed range")
+            previous = end
+            if parts[2] != "中国":
+                continue
+            china_records += 1
+            if parts[3] == "0":
+                unknown_records += 1  # Deliberately outside every allow set.
+                continue
+            prov = SHORT.get(parts[3])
+            if prov is None:
+                raise ValueError(f"line {records}: unknown Chinese province {parts[3]!r}")
+            rs = ranges[prov]
+            if rs and start == rs[-1][1] + 1:
+                rs[-1] = (rs[-1][0], end)
+            else:
+                rs.append((start, end))
+    if previous != 0xFFFFFFFF or records != expected_records:
+        raise ValueError("source does not cover full IPv4 space or record count changed")
+    if any(not ranges[p] for p in ORDER):
+        raise ValueError("one or more provinces have no data")
+    return ranges, china_records, unknown_records
+
+
+def render(ranges, commit, sha, size, records, china_records, unknown_records):
+    out = []
+    for prov in ORDER:
+        merged = []
+        for start, end in ranges[prov]:  # Global input ordering already checked.
+            if merged and start <= merged[-1][1] + 1:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        cidrs = []
+        for start, end in merged:
+            cidrs.extend(str(c) for c in ipaddress.summarize_address_range(
+                ipaddress.IPv4Address(start), ipaddress.IPv4Address(end)))
+        out.append((prov, ",".join(cidrs)))
+    data_hash = hashlib.sha256("".join(p + "\0" + v + "\n" for p, v in out).encode()).hexdigest()
+    lines = ["// Code generated by scripts/gen-province-cidr.py; DO NOT EDIT.",
+             "// Offline ip2region snapshot; see provinceMetadata for verified provenance.",
+             "package geo", "", "var provinceMetadata = DataMetadata{"]
+    metadata = {
+        "SourceCommit": commit, "SourceSHA256": sha,
+        "SourceURL": f"https://raw.githubusercontent.com/lionsoul2014/ip2region/{commit}/data/ipv4_source.txt",
+        "SourceGitBlob": SOURCE_GIT_BLOB if commit == SOURCE_COMMIT and sha == SOURCE_SHA256 else "",
+        "SourceBytes": size, "SourceRecords": records, "ChinaRecords": china_records,
+        "UnknownProvinceRecords": unknown_records,
+        "CIDRCount": sum(v.count(",") + 1 for _, v in out),
+        "DataSHA256": data_hash, "GeneratorVersion": GENERATOR_VERSION,
+        "SourceFirstIP": "0.0.0.0", "SourceLastIP": "255.255.255.255",
+    }
+    for key, value in metadata.items():
+        lines.append(f"\t{key}: {json.dumps(value, ensure_ascii=False)},")
+    lines += ["}", "", "var provinceOrder = []string{"]
+    for i in range(0, len(ORDER), 6):
+        lines.append("\t" + ", ".join(json.dumps(p, ensure_ascii=False) for p in ORDER[i:i + 6]) + ",")
+    lines += ["}", "", "var provinceCIDRText = map[string]string{"]
+    lines += ["\t" + json.dumps(p, ensure_ascii=False) + ": " + json.dumps(v) + "," for p, v in out]
+    return "\n".join(lines + ["}", ""])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source")
+    parser.add_argument("--source-commit", default=SOURCE_COMMIT)
+    parser.add_argument("--source-sha256", default=SOURCE_SHA256)
+    parser.add_argument("--source-bytes", type=int, default=SOURCE_BYTES)
+    parser.add_argument("--source-records", type=int, default=SOURCE_RECORDS)
+    parser.add_argument("--output", help="atomically replace output only after all checks pass")
+    args = parser.parse_args()
+    try:
+        if not re.fullmatch(r"[0-9a-f]{40}", args.source_commit):
+            raise ValueError("source commit must be an immutable 40-character revision")
+        if not re.fullmatch(r"[0-9a-f]{64}", args.source_sha256):
+            raise ValueError("source SHA256 must be 64 lowercase hex characters")
+        if args.source_commit == SOURCE_COMMIT and (
+            args.source_sha256 != SOURCE_SHA256 or args.source_bytes != SOURCE_BYTES or
+            args.source_records != SOURCE_RECORDS
+        ):
+            raise ValueError("pinned source revision must use its pinned hash/bytes/records")
+        ranges, china, unknown = parse_source(args.source, args.source_sha256,
+                                              args.source_bytes, args.source_records)
+        result = render(ranges, args.source_commit, args.source_sha256,
+                        args.source_bytes, args.source_records, china, unknown)
+        if args.output:
+            directory = os.path.dirname(os.path.abspath(args.output))
+            fd, temp = tempfile.mkstemp(prefix=".province-", dir=directory)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as dest:
+                    dest.write(result)
+                    dest.flush()
+                    os.fsync(dest.fileno())
+                os.chmod(temp, 0o644)
+                os.replace(temp, args.output)
+            finally:
+                if os.path.exists(temp):
+                    os.unlink(temp)
+        else:
+            sys.stdout.write(result)  # Validation finishes before emitting any bytes.
+        return 0
+    except (OSError, ValueError, UnicodeError) as exc:
+        print(f"province generation rejected: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

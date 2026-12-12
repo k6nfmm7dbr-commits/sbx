@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>SBX · 流量面板</title>
+<!-- 主屏 App 模式：「添加到主屏幕」后全屏打开，无 Safari 地址栏。
+     status-bar-style 用 default 而非 black-translucent——底色是浅色，
+     沉浸式会让状态栏文字与背景撞在一起。 -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="SBX">
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#101114" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+
+<main class="wrap">
+
+  <!-- ===== 实时概览 ===== -->
+  <section class="view on" id="view-home">
+
+    <div class="hero glass">
+      <div class="hero-label">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+        <span>实时速率</span>
+      </div>
+      <div id="hero-rate" class="hero-rate">—</div>
+      <div class="hero-pair">
+        <div class="pair up">
+          <i aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+          </i>
+          <div><small>上传</small><b id="hero-up">—</b></div>
+        </div>
+        <div class="pair down">
+          <i aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+          </i>
+          <div><small>下载</small><b id="hero-down">—</b></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="stats">
+      <div class="stat glass">
+        <div class="stat-head">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+          <span>今日流量</span>
+        </div>
+        <b id="kpi-today-total">—</b>
+      </div>
+      <div class="stat glass">
+        <div class="stat-head">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          <span>累计流量</span>
+        </div>
+        <b id="kpi-all-total">—</b>
+      </div>
+      <div class="stat glass">
+        <div class="stat-head">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+          <span>TCP 连接</span>
+        </div>
+        <b id="kpi-conns">—</b>
+      </div>
+      <div class="stat glass">
+        <div class="stat-head">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18z"/></svg>
+          <span>UDP 会话</span>
+        </div>
+        <b id="kpi-conns-udp">—</b>
+      </div>
+      <div class="stat glass wide">
+        <div class="stat-head">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+          <span>在线节点</span>
+        </div>
+        <b id="kpi-nodes">—</b>
+      </div>
+    </div>
+
+    <div class="panel glass">
+      <div class="panel-head">
+        <h2>节点</h2>
+      </div>
+      <div id="node-cards" class="node-list"></div>
+    </div>
+
+  </section>
+
+  <!-- ===== 每日趋势 ===== -->
+  <section class="view" id="view-daily">
+    <div class="panel glass">
+      <div class="panel-head"><h2>每日流量</h2><span class="hint">最近 180 天</span></div>
+      <div id="daily-table"></div>
+    </div>
+  </section>
+
+  <!-- ===== 单节点趋势 ===== -->
+  <section class="view" id="view-node">
+    <div class="panel glass">
+      <div class="panel-head">
+        <h2>节点详情</h2>
+        <select id="node-select" aria-label="选择节点"></select>
+      </div>
+      <!-- 日期用日历选：节点有 180 天记录，平铺成表格既长又看不出哪天有流量 -->
+      <div id="node-cal" class="cal"></div>
+      <div id="node-day-summary" class="day-summary"></div>
+    </div>
+    <div class="panel glass">
+      <div class="panel-head">
+        <h2 id="node-domains-title">访问域名</h2>
+        <small id="node-domains-meta">—</small>
+      </div>
+      <div id="node-domains-table"></div>
+    </div>
+  </section>
+
+  <!-- ===== 节点配置（新增 / 查看分享 / 修改 / 删除） ===== -->
+  <section class="view" id="view-manage">
+    <div class="panel glass manage-panel">
+      <div class="panel-head manage-head">
+        <h2>节点配置</h2>
+        <div class="manage-actions">
+          <button class="btn primary" id="node-create-open" type="button">添加节点</button>
+          <button class="btn ghost" id="node-batch-open" type="button">批量添加</button>
+          <button class="btn ghost" id="node-batch-manage" type="button">批量管理</button>
+          <button class="btn ghost danger hidden" id="node-batch-delete" type="button">删除所选</button>
+        </div>
+      </div>
+      <div id="node-manage-list" class="manage-list"></div>
+    </div>
+  </section>
+
+</main>
+
+<div class="dock glass">
+<nav class="dock-tabs" aria-label="面板导航">
+  <button class="tab on" data-view="home">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9 21v-6h6v6"/></svg>
+    <span>总览</span>
+  </button>
+  <button class="tab" data-view="daily">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+    <span>趋势</span>
+  </button>
+  <button class="tab" data-view="node">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/><path d="M12 8v4m0 0-5.5 5.5M12 12l5.5 5.5"/></svg>
+    <span>节点</span>
+  </button>
+  <button class="tab" data-view="manage">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 8h8M8 12h5M8 16h3"/></svg>
+    <span>配置</span>
+  </button>
+</nav>
+  <button class="tab logout-tab" id="logout-button" type="button" aria-label="登出">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 17l5-5-5-5M15 12H3"/><path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/></svg>
+    <span>登出</span>
+  </button>
+</div>
+
+<!-- ===== 策略抽屉 ===== -->
+<div class="drawer-mask" id="drawer-mask"></div>
+<aside class="drawer" id="policy-drawer" role="dialog" aria-modal="true">
+  <header class="drawer-head">
+    <div>
+      <small>节点管理</small>
+      <h3 id="drawer-node-name">—</h3>
+    </div>
+    <button class="icon-btn" id="drawer-close" aria-label="关闭">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </header>
+
+  <div class="drawer-body">
+    <section class="sect">
+      <label class="switch-row">
+        <div><b>节点启用</b><small>暂停后保留配置</small></div>
+        <input type="checkbox" id="pol-node-enabled" class="sw-input"><span class="sw" aria-hidden="true"></span>
+      </label>
+    </section>
+
+    <section class="sect">
+      <label class="switch-row">
+        <div><b>IP 数量限制</b><small>达到上限后拒绝新 IP</small></div>
+        <input type="checkbox" id="pol-ip-enable" class="sw-input"><span class="sw" aria-hidden="true"></span>
+      </label>
+      <div class="field summary-field">
+        <small>当前在线 IP</small>
+        <output id="pol-ip-active">—</output>
+      </div>
+      <div id="pol-ip-box" class="box hidden">
+        <div class="field row">
+          <input type="number" id="pol-ip-max" min="1" max="65535" step="1" inputmode="numeric" placeholder="最大同时在线数">
+        </div>
+      </div>
+    </section>
+
+    <section class="sect">
+      <label class="switch-row">
+        <div><b>限速</b><small>上传、下载分别限速</small></div>
+        <input type="checkbox" id="pol-rate-enable" class="sw-input"><span class="sw" aria-hidden="true"></span>
+      </label>
+      <div id="pol-rate-box" class="box hidden">
+        <div class="field row">
+          <input type="number" id="pol-rate-mbps" min="1" max="100000" step="1" inputmode="numeric" placeholder="带宽">
+          <select id="pol-rate-unit" class="unit" disabled aria-label="单位"><option value="Mbps" selected>Mbps</option></select>
+        </div>
+      </div>
+    </section>
+
+    <div class="err" id="pol-error"></div>
+  </div>
+
+  <footer class="drawer-foot">
+    <button class="btn ghost" id="pol-cancel">取消</button>
+    <button class="btn primary" id="pol-save">保存</button>
+  </footer>
+</aside>
+
+<!-- ===== 在线 IP 抽屉 ===== -->
+<aside class="drawer" id="ips-drawer" role="dialog" aria-modal="true">
+  <header class="drawer-head">
+    <div>
+      <small>在线 IP</small>
+      <h3 id="ips-node-name">—</h3>
+    </div>
+    <button class="icon-btn" id="ips-close" aria-label="关闭">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </header>
+  <div class="drawer-body"><div id="ips-list" class="ips-list"></div></div>
+</aside>
+
+<!-- ===== 节点配置编辑抽屉 ===== -->
+<aside class="drawer" id="node-editor-drawer" role="dialog" aria-modal="true">
+  <header class="drawer-head">
+    <h3 id="node-editor-title">添加节点</h3>
+    <button class="icon-btn" id="node-editor-close" aria-label="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+  </header>
+  <div class="drawer-body">
+    <section class="sect" id="node-editor-type-section">
+      <label class="field"><small>协议</small><select id="node-form-type"><option value="vless">VLESS + Reality</option><option value="shadowsocks">Shadowsocks 2022</option><option value="trojan">Trojan</option><option value="anytls">AnyTLS</option><option value="snell">Snell</option><option value="socks">SOCKS5</option></select></label>
+    </section>
+    <section class="sect">
+      <label class="field"><small>节点名称</small><input id="node-form-name" type="text" maxlength="80" placeholder="例如 香港-01"></label>
+      <label class="field"><small>端口</small><input id="node-form-port" type="number" min="1" max="65535" inputmode="numeric" value="443" placeholder="443"></label>
+      <label class="field node-form-sni"><small>伪装域名（SNI）</small><input id="node-form-sni" type="text" placeholder="www.example.com"></label>
+      <label class="field node-form-ss hidden"><small>加密算法</small><select id="node-form-method"><option value="2022-blake3-aes-128-gcm">2022-blake3-aes-128-gcm</option><option value="2022-blake3-aes-256-gcm">2022-blake3-aes-256-gcm</option></select></label>
+      <label class="field node-form-snell hidden"><small>Snell 版本</small><select id="node-form-version"><option value="5">Snell v5</option><option value="6">Snell v6</option></select></label>
+      <label class="field node-form-psk hidden"><small>新 PSK</small><input id="node-form-psk" type="password" autocomplete="new-password" placeholder="留空保持当前 PSK"></label>
+    </section>
+    <section class="sect">
+      <label class="field"><small>节点出站 DNS</small>
+        <select id="node-form-dns" aria-describedby="node-dns-note">
+          <option value="">继承默认 DNS</option>
+          <option value="https://dns.google/dns-query">Google DNS（DoH）</option>
+          <option value="custom">自定义 HTTPS DoH</option>
+          <option value="plain">普通 DNS（UDP 53）</option>
+        </select>
+      </label>
+      <label class="field hidden" id="node-form-dns-custom"><small>HTTPS DoH 地址</small><input id="node-form-dns-url" type="url" autocapitalize="none" spellcheck="false" placeholder="https://dns.google/dns-query"></label>
+      <div class="hidden" id="node-form-dns-plain">
+        <label class="field"><small>DNS 服务器公网 IP</small><input id="node-form-dns-ip" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="8.8.8.8 / 1.1.1.1" aria-describedby="node-dns-plain-note"></label>
+        <small class="node-secret-note" id="node-dns-plain-note">填一个公网 IP，不带端口。UDP 53 不加密。</small>
+      </div>
+      <small class="node-secret-note" id="node-dns-note">仅解析直连出站的目标域名。不改客户端自己的 DNS 或 53 端口放行规则。</small>
+      <p class="access-warning" id="node-save-restart-note">保存会重启共享服务，其他节点也可能短暂断开。</p>
+    </section>
+    <div class="err hidden" id="node-form-error"></div>
+  </div>
+  <footer class="drawer-foot"><button class="btn ghost" id="node-form-cancel">取消</button><button class="btn primary" id="node-form-save">保存</button></footer>
+</aside>
+
+<!-- ===== 独立访问控制抽屉 ===== -->
+<aside class="drawer access-drawer" id="access-drawer" role="dialog" aria-modal="true" aria-labelledby="access-title" aria-hidden="true" inert>
+  <header class="drawer-head access-head">
+    <div><small id="access-node-name">节点</small><h3 id="access-title">访问控制</h3></div>
+    <button type="button" class="icon-btn" id="access-close" aria-label="关闭访问控制">×</button>
+  </header>
+  <div class="drawer-body access-body" id="access-body">
+    <div id="access-status" class="access-status" role="status" aria-live="polite">正在读取当前配置…</div>
+    <div class="rule-data-actions">
+      <button type="button" class="access-refresh" id="access-refresh" disabled>刷新应用状态</button>
+      <button type="button" class="access-refresh" id="rule-data-open">规则数据</button>
+    </div>
+    <div id="access-alert" class="access-alert hidden" role="alert"></div>
+    <div id="access-load-error" class="access-load-error hidden" role="alert">
+      <span id="access-load-error-text"></span>
+      <button type="button" class="btn" id="access-retry">重新加载</button>
+    </div>
+    <fieldset id="access-fields" class="access-fields" disabled>
+      <legend class="sr-only">节点访问控制设置</legend>
+      <section class="access-section" aria-labelledby="access-services-title">
+        <div class="access-section-head"><h4 id="access-services-title">服务范围</h4></div>
+        <div class="access-modes" role="radiogroup" aria-label="服务范围">
+          <label class="access-mode"><input type="radio" name="access-services-mode" value="all"><span><b>不限服务</b></span></label>
+          <label class="access-mode"><input type="radio" name="access-services-mode" value="allowlist"><span><b>仅允许所选服务</b><small>其他目标仅按下方例外放行</small></span></label>
+          <label class="access-mode"><input type="radio" name="access-services-mode" value="denylist" aria-describedby="access-denylist-help"><span><b>禁止访问所选服务</b></span></label>
+        </div>
+        <div id="access-services-detail" class="access-detail hidden">
+          <div class="access-detail-head"><b id="access-service-count">已选 0 项</b><button type="button" class="access-link" id="access-service-clear">清空服务</button></div>
+          <div class="access-chips" id="access-service-chips" aria-label="已选服务"></div>
+          <div class="access-presets" id="access-presets"></div>
+          <label class="access-field"><span>搜索服务</span><input type="search" id="access-service-search" placeholder="名称，如 Netflix、Telegram" autocomplete="off"></label>
+          <label class="access-field"><span>服务分组</span><select id="access-service-group"><option value="">全部分组</option></select></label>
+          <div id="access-service-list" class="access-service-list" role="group" aria-label="可选服务"></div>
+          <div class="access-page" id="access-service-page"></div>
+          <p class="access-help">保存时下载缺少的规则集。<span id="access-allowlist-help">匹配范围不一定涵盖服务的全部功能。</span><span id="access-denylist-help" class="hidden">未匹配的流量仍按当前路由处理。规则可能包含共享 IP 段而误拦截其他服务，也可能漏掉所选服务的部分流量。</span></p>
+          <div id="access-exceptions" class="access-exceptions hidden">
+            <b>额外放行</b>
+            <label class="access-check"><input type="checkbox" id="access-dns"><span><b>放行端口 53</b><small>不限目标，放行 TCP/UDP 53 上的所有流量。</small></span></label>
+            <label class="access-check"><input type="checkbox" id="access-probes"><span><b>连通性探测</b><small>放行内置探测域名及后缀，可能包含实际网站。</small></span></label>
+          </div>
+        </div>
+      </section>
+      <section class="access-section" aria-labelledby="access-sources-title">
+        <div class="access-section-head"><h4 id="access-sources-title">连接来源</h4></div>
+        <div class="access-modes" role="radiogroup" aria-label="连接来源范围">
+          <label class="access-mode"><input type="radio" name="access-sources-mode" value="all"><span><b>不限来源</b></span></label>
+          <label class="access-mode"><input type="radio" name="access-sources-mode" value="allowlist"><span><b>仅允许所选地区</b></span></label>
+        </div>
+        <div id="access-sources-detail" class="access-detail hidden">
+          <div class="access-detail-head"><b id="access-source-count">已选 0 个</b><button type="button" class="access-link" id="access-source-clear">清空地区</button></div>
+          <div class="access-chips" id="access-source-chips" aria-label="已选来源地区"></div>
+          <p class="access-warning"><b>仅限 IPv4。</b> IPv6、未知归属和未选地区一律拒绝。</p>
+          <p class="access-help">按服务器看到的来源 IP 判断，归属地可能有误。</p>
+          <label class="access-field"><span>搜索地区</span><input type="search" id="access-source-search" placeholder="搜索省级地区" autocomplete="off"></label>
+          <div id="access-source-list" class="access-source-groups" role="group" aria-label="可选来源地区"></div>
+          <p class="access-help" id="access-source-data"></p>
+        </div>
+      </section>
+    </fieldset>
+    <div id="access-error" class="err hidden" role="alert" tabindex="-1"></div>
+  </div>
+  <div class="drawer-body access-body hidden" id="rule-data-panel">
+    <p class="access-intro">所有节点共用。检查不会应用更新。</p>
+    <div class="access-status" id="rule-data-status" role="status" tabindex="-1"></div>
+    <div class="access-alert hidden" id="rule-data-error" role="alert"></div>
+    <div class="rule-data-actions"><button type="button" class="access-refresh" id="rule-data-refresh">刷新版本状态</button></div>
+    <div id="rule-data-kinds" class="rule-data-kinds" aria-busy="false"></div>
+  </div>
+  <footer class="drawer-foot access-foot" id="access-foot"><button type="button" class="btn ghost" id="access-cancel">取消</button><button type="button" class="btn primary" id="access-save" disabled>检查并保存</button></footer>
+</aside>
+
+<!-- 使用页面内确认框，避免 WKWebView 屏蔽 window.confirm。 -->
+<div class="typed-confirm-mask access-confirm-mask" id="access-confirm-mask" aria-hidden="true">
+  <div class="typed-confirm access-confirm" id="access-confirm" role="dialog" aria-modal="true" aria-labelledby="access-confirm-title" tabindex="-1">
+    <h3 id="access-confirm-title">确认更改</h3>
+    <div class="typed-confirm-body" id="access-confirm-body"></div>
+    <div class="typed-confirm-actions"><button type="button" class="btn primary" id="access-confirm-ok">确定</button><button type="button" class="btn ghost" id="access-confirm-cancel">返回</button></div>
+  </div>
+</div>
+
+<!-- ===== 节点批量添加抽屉 ===== -->
+<aside class="drawer" id="node-batch-drawer" role="dialog" aria-modal="true">
+  <header class="drawer-head"><h3>批量添加节点</h3><button class="icon-btn" id="node-batch-close" aria-label="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></header>
+  <div class="drawer-body">
+    <section class="sect">
+      <label class="field">协议类型
+        <select id="node-batch-type">
+          <option value="shadowsocks">Shadowsocks 2022</option>
+          <option value="trojan">Trojan</option>
+          <option value="vless">VLESS (Reality)</option>
+          <option value="anytls">AnyTLS</option>
+          <option value="snell">Snell</option><option value="socks">SOCKS5</option>
+        </select>
+      </label>
+      <label class="field node-batch-ss hidden">加密算法
+        <select id="node-batch-method">
+          <option value="2022-blake3-aes-128-gcm">2022-blake3-aes-128-gcm（默认）</option>
+          <option value="2022-blake3-aes-256-gcm">2022-blake3-aes-256-gcm</option>
+        </select>
+        <small class="node-secret-note">创建后不可更改。</small>
+      </label>
+      <label class="field node-batch-snell hidden">Snell 版本
+        <select id="node-batch-version">
+          <option value="5">Snell v5</option>
+          <option value="6">Snell v6</option>
+        </select>
+      </label>
+      <label class="field">名称前缀
+        <input type="text" id="node-batch-prefix" maxlength="40" placeholder="留空使用协议名" autocomplete="off">
+      </label>
+      <label class="field">数量
+        <input type="number" id="node-batch-count" min="1" max="50" value="3" inputmode="numeric">
+      </label>
+      <label class="field">起始端口
+        <input type="number" id="node-batch-port" min="1024" max="65535" placeholder="留空自动分配连续端口" inputmode="numeric">
+      </label>
+    </section>
+  </div>
+  <footer class="drawer-foot"><button class="btn primary" id="node-batch-save">创建</button><button class="btn ghost" id="node-batch-cancel">取消</button></footer>
+</aside>
+<aside class="drawer" id="node-links-drawer" role="dialog" aria-modal="true" aria-labelledby="node-links-title">
+  <header class="drawer-head"><div><small>节点分享</small><h3 id="node-links-title">—</h3></div><button class="icon-btn" id="node-links-close" aria-label="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></header>
+  <div class="drawer-body"><div id="node-links-list" class="node-links-list"></div></div>
+  <footer class="drawer-foot"><button class="btn ghost" id="node-links-done">关闭</button></footer>
+</aside>
+
+<!-- 删除确认：必须手动输入「我已确定」才放行（WebView 会屏蔽 window.confirm/prompt，
+     所以这里用页面内的对话框；单节点删除与批量删除共用一套）。 -->
+<div class="typed-confirm-mask" id="typed-confirm-mask">
+  <div class="typed-confirm" id="typed-confirm" role="dialog" aria-modal="true" aria-labelledby="typed-confirm-title">
+    <h3 id="typed-confirm-title">确认删除</h3>
+    <div class="typed-confirm-body" id="typed-confirm-body"></div>
+    <label class="typed-confirm-hint" id="typed-confirm-hint" for="typed-confirm-input">请输入「我已确定」以继续：</label>
+    <input id="typed-confirm-input" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
+    <div class="typed-confirm-actions">
+      <button type="button" class="btn danger" id="typed-confirm-ok" disabled>确定</button>
+      <button type="button" class="btn ghost" id="typed-confirm-cancel">取消</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" role="status"></div>
+
+<script src="access.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
