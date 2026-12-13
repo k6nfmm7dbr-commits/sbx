@@ -255,16 +255,6 @@ function renderLive(v) {
   var live = v.rate_known !== false;
 
   var rt = v.rate_total || { rx: 0, tx: 0 };
-  // Each arc represents its share of the current transfer rate.
-  var sum = rt.rx + rt.tx;
-  function arc(id, rate) {
-    var el = document.getElementById(id);
-    if (!el) return;
-    var available = live && Number.isFinite(sum) && sum > 0 && rate > 0;
-    el.setAttribute('visibility', available ? 'visible' : 'hidden');
-    if (available) el.setAttribute('stroke-dasharray', (100 * rate / sum) + ' 100');
-  }
-  arc('ring-up', rt.rx); arc('ring-down', rt.tx);
   easeTo('hero-rate', live ? rt.rx + rt.tx : 0, function (n) { return live ? fmtRate(n) : '—'; });
   easeTo('hero-up', live ? rt.rx : 0, function (n) { return live ? fmtRate(n) : '—'; });
   easeTo('hero-down', live ? rt.tx : 0, function (n) { return live ? fmtRate(n) : '—'; });
