@@ -138,7 +138,7 @@ function renderNodeCards(s) {
     host._nodeStructure = signature;
     liveCache = null;
     if (!nodes.length) {
-      host.innerHTML = '<div class="empty">暂无节点，运行 sbx 菜单添加</div>';
+      host.innerHTML = '<div class="empty first-node"><svg viewBox="0 0 48 48" width="48" height="48" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><circle cx="24" cy="10" r="6"/><circle cx="10" cy="36" r="6"/><circle cx="38" cy="36" r="6"/><path d="M24 16v7M10 30v-4q0-3 3-3h22q3 0 3 3v4"/></svg><strong>还没有节点</strong><button type="button" class="btn primary" data-quick-create>添加节点</button></div>';
       return;
     }
     host.innerHTML = nodes.map(function (n) {
@@ -255,6 +255,16 @@ function renderLive(v) {
   var live = v.rate_known !== false;
 
   var rt = v.rate_total || { rx: 0, tx: 0 };
+  // Each arc represents its share of the current transfer rate.
+  var sum = rt.rx + rt.tx;
+  function arc(id, rate) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    var available = live && Number.isFinite(sum) && sum > 0 && rate > 0;
+    el.setAttribute('visibility', available ? 'visible' : 'hidden');
+    if (available) el.setAttribute('stroke-dasharray', (100 * rate / sum) + ' 100');
+  }
+  arc('ring-up', rt.rx); arc('ring-down', rt.tx);
   easeTo('hero-rate', live ? rt.rx + rt.tx : 0, function (n) { return live ? fmtRate(n) : '—'; });
   easeTo('hero-up', live ? rt.rx : 0, function (n) { return live ? fmtRate(n) : '—'; });
   easeTo('hero-down', live ? rt.tx : 0, function (n) { return live ? fmtRate(n) : '—'; });
@@ -1100,7 +1110,10 @@ document.getElementById('node-select').addEventListener('change', function (e) {
     if (name !== 'manage' && nodeLinksSession) closeDrawer('node-links-drawer');
     positions[current] = window.scrollY || 0; current = name; activeView = name;
     document.querySelectorAll('.view').forEach(function (v) { v.classList.toggle('on', v.id === 'view-' + name); });
-    document.querySelectorAll('.tab[data-view]').forEach(function (b) { b.classList.toggle('on', b.dataset.view === name); });
+    document.querySelectorAll('.tab[data-view]').forEach(function (b) { b.classList.toggle('on', b.dataset.view === name);
+      if (b.dataset.view === name) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current'); });
+    setText('screen-title', {home:'总览', daily:'每日流量', node:'节点详情', manage:'节点配置'}[name]);
     if (push && location.hash !== '#' + name) history.pushState(null, '', '#' + name);
     requestAnimationFrame(function () { window.scrollTo(0, positions[name] || 0); });
     if (name === 'home') {
@@ -1117,6 +1130,11 @@ document.getElementById('node-select').addEventListener('change', function (e) {
   }
   document.querySelectorAll('.tab[data-view]').forEach(function (b) {
     b.addEventListener('click', function () { show(b.dataset.view, true); });
+  });
+  document.getElementById('view-home').addEventListener('click', function (e) {
+    if (!e.target.closest('[data-quick-create]')) return;
+    show('manage', true);
+    document.getElementById('node-create-open').click();
   });
   window.addEventListener('popstate', function () { show((location.hash || '#home').slice(1), false); });
   show(current, false);
