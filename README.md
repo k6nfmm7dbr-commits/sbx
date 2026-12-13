@@ -17,7 +17,7 @@ SBX 管理一台 Linux 服务器上的 sing-box。用 SSH 安装和维护服务�
 
 需要 root 权限、systemd 或 OpenRC，以及可用的 nftables。发布前在 Debian 和 Alpine 虚拟机上验证安装、升级和回滚。以下命令需要 Bash 4+、Git、curl、CA 证书和 `sha256sum`。
 
-**在服务器的 root Bash 里执行**。这段命令先固定 [dist 分支](https://github.com/k6nfmm7dbr-commits/sbx/tree/dist)的提交，校验安装器，再从同一提交安装。示例将管理面板绑定到本机 `127.0.0.1:18080`，不向公网开放管理端口。
+**在服务器的 root Bash 里执行**。命令会固定 [dist 分支](https://github.com/k6nfmm7dbr-commits/sbx/tree/dist)的提交，校验安装器，再从同一提交安装。首次安装时，面板默认监听所有 IPv4 地址（`0.0.0.0`），随机选择一个空闲端口。
 
 ```bash
 (
@@ -38,8 +38,7 @@ SBX 管理一台 Linux 服务器上的 sing-box。用 SSH 安装和维护服务�
   read -r hash name extra <<< "${sums[0]}"
   [[ "$hash" =~ ^[0-9a-fA-F]{64}$ && "$name" == sbx.sh && -z "$extra" ]]
   printf '%s  sbx.sh\n' "${hash,,}" | sha256sum -c -
-  env SBX_DIST_SHA="$rev" SBX_SCRIPT_SHA256="$hash" \
-    SBX_INSTALL_LISTEN=127.0.0.1 SBX_INSTALL_PORT=18080 bash ./sbx.sh
+  env SBX_DIST_SHA="$rev" SBX_SCRIPT_SHA256="$hash" bash ./sbx.sh
 )
 ```
 
@@ -47,17 +46,13 @@ SBX 管理一台 Linux 服务器上的 sing-box。用 SSH 安装和维护服务�
 
 ### 第一次登录
 
-1. 保存安装完成时显示的访问令牌。需要重看时，在服务器运行 `sbx`，进入「系统设置与运维 → 面板设置与统计维护」。
-2. 在自己的电脑上新开一个终端，运行下方命令，把 `user@server` 换成你的 SSH 登录地址。保持连接。
-3. 用浏览器打开 `http://127.0.0.1:18080/`，输入访问令牌。
+1. 保存安装完成时显示的面板地址和访问令牌。运行 `sbx --panel-url` 可以重新查看地址。
+2. 在服务器防火墙和云安全组中放行面板的随机 TCP 端口，建议只允许自己的公网 IP 访问。
+3. 在手机或电脑浏览器中打开 `http://服务器公网IPv4:面板端口/`，输入访问令牌。无需 SSH 隧道。
 
-```bash
-ssh -N -L 18080:127.0.0.1:18080 user@server
-```
+已有面板会保留原设置。如果之前只允许本机访问，在服务器运行 `sbx`，进入「系统设置与运维 → 面板设置与统计维护」。确认当前为仅本机访问后，选 `3` 切换到允许公网访问。这里也能查看令牌、修改端口。
 
-如果服务器的 `18080` 已占用，请同时修改安装命令里的端口和 SSH 命令中最后一个端口。也可以在服务器上配置 HTTPS 反向代理，供手机和电脑访问。
-
-> 不指定监听参数时，首次安装默认监听 `0.0.0.0` 并自动选端口。面板本身使用明文 HTTP，请勿直接暴露到公网。无人值守安装和内核版本选择见[安装选项](docs/install-options.md)。
+> 随机端口仍可能被扫描发现。面板使用明文 HTTP，建议为公网访问配置 HTTPS 反向代理。无人值守安装和内核版本选择见[安装选项](docs/install-options.md)。
 
 ## 添加节点
 
