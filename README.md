@@ -1,23 +1,33 @@
-<p align="center"><img src="internal/webui/static/icons/icon-192.png" width="104" height="104" alt="SBX"></p>
+<p align="center"><img src="internal/webui/static/icons/icon-192.png" width="88" alt="SBX"></p>
 <h1 align="center">SBX</h1>
-<p align="center"><strong>在 Linux 上管理 sing-box 节点，按节点看流量、限速和在线 IP。</strong></p>
-<p align="center"><a href="#快速安装">快速安装</a> · <a href="#添加节点">添加节点</a> · <a href="#日常管理">日常管理</a> · <a href="#升级与恢复">升级与恢复</a> · <a href="LICENSE">MIT</a></p>
+<p align="center">轻量的 sing-box 节点管理面板</p>
+<p align="center">
+  <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/License-MIT-26734d?style=flat-square"></a>
+  <a href="go.mod"><img alt="Go 1.27.5" src="https://img.shields.io/badge/Go-1.27.5-087a96?style=flat-square"></a>
+  <img alt="Linux" src="https://img.shields.io/badge/Platform-Linux-343840?style=flat-square">
+</p>
+<p align="center"><a href="#快速安装">快速安装</a> · <a href="#面板预览">面板预览</a> · <a href="#功能特性">功能特性</a> · <a href="#常用命令">常用命令</a> · <a href="#使用文档">使用文档</a></p>
 
-## 这是什么
-
-SBX 管理一台 Linux 服务器上的 sing-box。用 SSH 安装和维护服务，在浏览器里添加节点、查看用量和设置访问范围。Web 面板嵌在 `sbx-core` 里，流量历史保存在本机 SQLite，不需要另外部署数据库或前端服务。
-
-- **总览**：查看实时速率、今日和累计流量、TCP 连接、UDP 会话及在线 IP。
-- **趋势 / 节点**：按天和节点查看用量，区分当前节点与已删除节点的历史记录。
-- **配置**：添加、编辑和分享节点，设置单节点 DNS、服务访问范围和来源地区。
+SBX 在一台 Linux 服务器上管理 sing-box。用手机或电脑打开面板，就能添加节点、查看每个节点的用量、限制网速和在线 IP 数量。面板内嵌在 `sbx-core` 中，历史数据保存在本机 SQLite，无需单独部署前端或数据库。
 
 ## 快速安装
 
-建议在全新的 Linux 服务器上安装。SBX 会管理 sing-box 配置、系统服务和 nftables 规则。已有部署请先备份配置和数据库。
+在服务器上用 **root** 执行。需要 Bash 4+、curl、CA 证书、`sha256sum`、systemd 或 OpenRC，以及可用的 nftables。安装器会管理 sing-box 配置和防火墙规则，已有部署请先备份。
 
-需要 root 权限、systemd 或 OpenRC，以及可用的 nftables。发布前在 Debian 和 Alpine 虚拟机上验证安装、升级和回滚。以下命令需要 Bash 4+、Git、curl、CA 证书和 `sha256sum`。
+```bash
+( f=$(mktemp) && trap 'rm -f "$f"' EXIT && curl -qfsS https://raw.githubusercontent.com/k6nfmm7dbr-commits/sbx/ad7436ada9fd0c4e6429bdb92d436ba98d8239d7/sbx.sh -o "$f" && echo "f0a4b6a37675059fdb4a08b1ce50f5402413813a59ff586161709885fc138bd6  $f" | sha256sum -c - && bash "$f" )
+```
 
-**在服务器的 root Bash 里执行**。命令会固定 [dist 分支](https://github.com/k6nfmm7dbr-commits/sbx/tree/dist)的提交，校验安装器，再从同一提交安装。首次安装时，面板默认监听所有 IPv4 地址（`0.0.0.0`），随机选择一个空闲端口。
+1. **保存地址和令牌。** 首次安装默认监听所有 IPv4 地址，随机选择空闲端口。记下安装结束时显示的面板地址和访问令牌。
+2. **打开面板。** 在云安全组和服务器防火墙放行该 TCP 端口，用浏览器访问 `http://服务器公网IPv4:面板端口/`，输入令牌即可登录。
+3. **创建节点。** 总览空白时直接点「添加节点」，或进入「配置 → 添加节点」。保存后放行对应的节点端口，点「分享」获取客户端链接。
+
+> 随机端口仍可能被扫描发现。面板默认使用明文 HTTP，建议限制管理端口的来源 IP，并为公网登录配置 HTTPS。
+
+<details>
+<summary>查看安装校验原理与手动安装步骤</summary>
+
+上方命令先校验固定版本的引导脚本。引导脚本再解析最新的 [dist 分支](https://github.com/k6nfmm7dbr-commits/sbx/tree/dist)，从同一提交获取并校验正式安装器和后端。下面的手动步骤需要 Git，可在执行前查看本次对应的提交和摘要。同源校验不能替代独立签名。
 
 ```bash
 (
@@ -38,81 +48,64 @@ SBX 管理一台 Linux 服务器上的 sing-box。用 SSH 安装和维护服务�
   read -r hash name extra <<< "${sums[0]}"
   [[ "$hash" =~ ^[0-9a-fA-F]{64}$ && "$name" == sbx.sh && -z "$extra" ]]
   printf '%s  sbx.sh\n' "${hash,,}" | sha256sum -c -
+  printf '分发提交 %s\n安装器 SHA-256 %s\n' "$rev" "$hash"
   env SBX_DIST_SHA="$rev" SBX_SCRIPT_SHA256="$hash" bash ./sbx.sh
 )
 ```
 
-校验文件与脚本来自同一个仓库，能核对下载内容，不能替代独立签名。`SBX_DIST_SHA` 是分发提交，`SBX_SCRIPT_SHA256` 是本地脚本的摘要，两者不可混用。
+</details>
 
-### 第一次登录
+## 面板预览
 
-1. 保存安装完成时显示的面板地址和访问令牌。运行 `sbx --panel-url` 可以重新查看地址。
-2. 在服务器防火墙和云安全组中放行面板的随机 TCP 端口，建议只允许自己的公网 IP 访问。
-3. 在手机或电脑浏览器中打开 `http://服务器公网IPv4:面板端口/`，输入访问令牌。无需 SSH 隧道。
+![桌面端总览，展示实时上下行、连接和各节点的用量](docs/images/overview.png)
 
-已有面板会保留原设置。如果之前只允许本机访问，在服务器运行 `sbx`，进入「系统设置与运维 → 面板设置与统计维护」。确认当前为仅本机访问后，选 `3` 切换到允许公网访问。这里也能查看令牌、修改端口。
+<p align="center">
+  <img src="docs/images/mobile-light.png" width="30%" alt="手机浅色总览">
+  <img src="docs/images/mobile-dark.png" width="30%" alt="手机深色总览">
+  <img src="docs/images/access.png" width="30%" alt="节点访问控制">
+</p>
+<p align="center"><sub>手机浅色与深色总览 · 节点访问控制 · 图中均为演示数据</sub></p>
 
-> 随机端口仍可能被扫描发现。面板使用明文 HTTP，建议为公网访问配置 HTTPS 反向代理。无人值守安装和内核版本选择见[安装选项](docs/install-options.md)。
+## 功能特性
 
-## 添加节点
-
-登录后打开 **配置 → 添加节点**，选协议、填写名称和端口，保存后点该节点的 **分享**。要一次建多个同类节点，选「批量添加」，每批最多 50 个。使用云服务器时，请按需放通节点端口。
-
-| 协议 | 分享方式 |
+| 入口 | 可以做什么 |
 | --- | --- |
-| VLESS + Reality | 分享链接、sing-box JSON |
-| Shadowsocks 2022 | 分享链接、sing-box JSON |
-| Trojan、AnyTLS | 分享链接、sing-box JSON |
-| Snell v5 / v6 | 分享链接、Surge 配置 |
-| SOCKS5 | 分享链接、sing-box JSON |
+| 总览 | 查看实时上传和下载速率、今日及累计流量、TCP 连接、UDP 会话和在线 IP |
+| 趋势与节点 | 按天或节点查看用量，已删除节点的历史记录单独保留 |
+| 节点管理 | 新建、编辑、暂停和分享节点，支持一次批量添加 1–50 个 |
+| 节点策略 | 分别设置限速、在线 IP 上限和节点 DNS |
+| 访问控制 | 选择允许或禁止的目的服务，单独设置允许连入的来源地区 |
+| 规则数据 | 检查更新、预览受影响的节点、应用或回退规则 |
+| SSH 运维 | 设置飞书流量日报、管理服务、更新和恢复中断的升级 |
 
-JSON 文件只包含一个节点的出站配置，合入客户端的 `outbounds` 数组使用。它不是完整客户端配置，也不是在线订阅。Trojan 和 AnyTLS 默认使用自签证书，导出的 `insecure: true` 表示客户端不会验证服务端证书。请妥善保管分享链接和导出文件。
+## 支持协议
 
-如果分享链接里的地址不对，在服务器运行 `sbx`，进入「系统设置与运维 → 分享地址（域名 / IP）」修改。
+| 协议 | 分享链接 | 单节点导出 |
+| --- | :---: | --- |
+| VLESS + Reality | ✓ | sing-box JSON |
+| Shadowsocks 2022 | ✓ | sing-box JSON |
+| Trojan | ✓ | sing-box JSON |
+| AnyTLS | ✓ | sing-box JSON |
+| Snell v5 / v6 | ✓ | Surge 配置 |
+| SOCKS5 | ✓ | sing-box JSON |
 
-## 日常管理
+JSON 只含一个节点的出站配置，需合入客户端的 `outbounds` 数组。Trojan 和 AnyTLS 默认使用自签证书，导出的 `insecure: true` 会关闭服务端证书验证。分享链接和文件含有凭据，请妥善保管。
 
-在总览里点节点的「管理」调整限速和在线 IP 数量。要限制节点能访问的服务，打开「配置 → 访问控制」：
+## 常用命令
 
-- **仅允许所选服务**：只放行名单内的服务和你开启的例外。
-- **禁止访问所选服务**：拒绝匹配到的流量，其他流量按原路由处理。
-- **来源地区**：限制哪些来源 IP 能连接这个节点，和服务范围分开设置。
-
-第三方规则可能漏掉部分域名，也可能因共享 IP 段误拦。更新前请查看影响范围，详见[访问控制和规则数据](docs/access-control.md)。
-
-| SSH 命令 | 用途 |
+| 命令 | 用途 |
 | --- | --- |
-| `sbx` | 打开管理菜单，设置面板端口、服务或飞书日报 |
-| `sbx --panel-url` | 只显示面板地址，不显示令牌 |
+| `sbx` | 打开管理菜单，查看令牌、修改端口、管理服务或配置日报 |
+| `sbx --panel-url` | 查看面板地址，不显示令牌 |
 | `sbx --show` | 在终端查看流量统计 |
-| `sbx --update` | 升级安装器和后端 |
+| `sbx --update` | 更新安装器和后端，保留节点、面板设置与流量历史 |
+| `sbx --upgrade-status` | 查看中断的升级事务 |
 | `sbx --uninstall` | 进入卸载流程 |
 
-## 升级与恢复
+## 使用文档
 
-用 root 执行 `sbx --update`。升级会保留节点、面板设置和流量历史，期间服务可能短暂中断。相同版本号也可能有新构建，请以升级完成时显示的分发提交为准。
-
-如果升级中断，先运行 `sbx --upgrade-status`。确认有待恢复的升级事务后，按[恢复说明](docs/upgrade-recovery.md)操作。不要手动删除事务目录。升级快照不包含 SQLite 历史库，不能替代日常备份。
-
-## 从源码构建
-
-`main` 提供与发布版对应的源码，`dist` 存放安装器、七种架构的 Linux 二进制和校验文件。Web 资源已内嵌，编译后端不需要 Node.js。
-
-```bash
-git clone https://github.com/k6nfmm7dbr-commits/sbx.git
-cd sbx
-CGO_ENABLED=0 go build -trimpath -o sbx-core ./cmd/sbx-core
-./sbx-core version
-```
-
-使用 Go 1.27.5 或更高版本。后端和面板测试分别运行，面板测试还需 Node.js 22 和 npm。
-
-```bash
-go test ./...
-npm ci --prefix tests --ignore-scripts --no-audit --no-fund
-npm test --prefix tests
-```
+[安装选项](docs/install-options.md) · [节点管理与常见问题](docs/guide.md) · [访问控制](docs/access-control.md) · [升级恢复](docs/upgrade-recovery.md) · [OpenRC 日志](docs/openrc-logs.md) · [源码构建与测试](docs/build.md)
 
 ## 许可
 
-SBX 自有代码按 [MIT](LICENSE) 开源。sing-box、规则数据和其他依赖保留各自的许可，见[第三方说明](THIRD_PARTY_NOTICES.md)。
+SBX 自有代码使用 [MIT 许可证](LICENSE)。sing-box、规则数据及依赖的许可见[第三方说明](THIRD_PARTY_NOTICES.md)。
