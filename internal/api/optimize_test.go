@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -154,4 +155,42 @@ func TestSSEPayloadsContentIdentical(t *testing.T) {
 			t.Fatalf("节点 %s payload 与直接序列化不一致:\n%s\n%s", id, cb, dbj)
 		}
 	}
+}
+
+func TestSnapshotPayload(t *testing.T) {
+	for _, n := range []int{0, 1, 12, 129} {
+		nodes := make([]policy.NodeIPSnapshot, n)
+		payloads := make(map[string]string, n)
+		for i := range nodes {
+			id := strconv.Itoa(100 + i)
+			nodes[i].NodeID = id
+			payloads[id] = marshalSnap(nodes[i])
+		}
+		want, err := json.Marshal(map[string]any{"type": "snapshot", "nodes": nodes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := snapshotPayload(payloads); string(got) != string(want) {
+			t.Fatalf("changed snapshot: %s", got)
+		}
+	}
+}
+func BenchmarkSSEFirstFrame(b *testing.B) {
+	nodes := make([]policy.NodeIPSnapshot, 100)
+	payloads := make(map[string]string, 100)
+	for i := range nodes {
+		id := strconv.Itoa(100 + i)
+		nodes[i].NodeID = id
+		payloads[id] = marshalSnap(nodes[i])
+	}
+	b.Run("marshal", func(b *testing.B) {
+		for b.Loop() {
+			_, _ = json.Marshal(map[string]any{"type": "snapshot", "nodes": nodes})
+		}
+	})
+	b.Run("reuse", func(b *testing.B) {
+		for b.Loop() {
+			snapshotPayload(payloads)
+		}
+	})
 }

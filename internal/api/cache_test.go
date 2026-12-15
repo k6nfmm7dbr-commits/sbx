@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"runtime"
@@ -19,7 +20,7 @@ func TestInvalidateDuringLoad(t *testing.T) {
 	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
-		c.load("same", func() (any, error) { close(started); <-release; return "old", nil })
+		c.load(t.Context(), "same", func() (any, error) { close(started); <-release; return "old", nil })
 	}()
 	<-started
 	c.invalidate()
@@ -32,10 +33,10 @@ func TestInvalidateDuringLoad(t *testing.T) {
 		<-done
 		t.Fatal("old request still visible")
 	}
-	c.load("same", func() (any, error) { return "fresh", nil })
+	c.load(t.Context(), "same", func() (any, error) { return "fresh", nil })
 	close(release)
 	<-done
-	got, _ := c.load("same", func() (any, error) { return "unexpected reload", nil })
+	got, _ := c.load(t.Context(), "same", func() (any, error) { return "unexpected reload", nil })
 	if got != "fresh" {
 		t.Fatalf("got %v", got)
 	}
@@ -49,7 +50,7 @@ func TestCacheHitAvoidsRebuild(t *testing.T) {
 		return "value", nil
 	}
 	for i := 0; i < 5; i++ {
-		v, err := c.load("k", build)
+		v, err := c.load(t.Context(), "k", build)
 		if err != nil || v != "value" {
 			t.Fatalf("第 %d 次: v=%v err=%v", i, v, err)
 		}
@@ -69,11 +70,11 @@ func TestCacheExpiry(t *testing.T) {
 		n := atomic.AddInt32(&calls, 1)
 		return n, nil
 	}
-	if _, err := c.load("k", build); err != nil {
+	if _, err := c.load(t.Context(), "k", build); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(50 * time.Millisecond)
-	if v, _ := c.load("k", build); v != int32(2) {
+	if v, _ := c.load(t.Context(), "k", build); v != int32(2) {
 		t.Errorf("过期后应重新构建, got %v", v)
 	}
 	if got := atomic.LoadInt32(&calls); got != 2 {
@@ -85,14 +86,14 @@ func TestCacheInvalidate(t *testing.T) {
 	c := newTTLCache(time.Minute)
 	var calls int32
 	build := func() (any, error) { return atomic.AddInt32(&calls, 1), nil }
-	if _, err := c.load("k", build); err != nil {
+	if _, err := c.load(t.Context(), "k", build); err != nil {
 		t.Fatal(err)
 	}
 	c.invalidate()
 	if c.size() != 0 {
 		t.Errorf("失效后条目数应为 0, got %d", c.size())
 	}
-	if v, _ := c.load("k", build); v != int32(2) {
+	if v, _ := c.load(t.Context(), "k", build); v != int32(2) {
 		t.Errorf("失效后应重新构建, got %v", v)
 	}
 }
@@ -111,7 +112,7 @@ func TestCacheSingleFlight(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			v, err := c.load("k", func() (any, error) {
+			v, err := c.load(t.Context(), "k", func() (any, error) {
 				atomic.AddInt32(&calls, 1)
 				once.Do(func() { close(started) })
 				<-release // 卡住首个加载，逼其余请求进入等待
@@ -143,7 +144,7 @@ func TestCacheConcurrentDistinctKeys(t *testing.T) {
 			key := "k" + string(rune('a'+i%26))
 			want := key + "-val"
 			for j := 0; j < 20; j++ {
-				v, err := c.load(key, func() (any, error) { return want, nil })
+				v, err := c.load(t.Context(), key, func() (any, error) { return want, nil })
 				if err != nil || v != want {
 					t.Errorf("key=%s v=%v err=%v", key, v, err)
 					return
@@ -164,10 +165,10 @@ func TestCacheDoesNotCacheErrors(t *testing.T) {
 		}
 		return "ok", nil
 	}
-	if _, err := c.load("k", build); err == nil {
+	if _, err := c.load(t.Context(), "k", build); err == nil {
 		t.Fatal("首次应返回错误")
 	}
-	v, err := c.load("k", build)
+	v, err := c.load(t.Context(), "k", build)
 	if err != nil || v != "ok" {
 		t.Errorf("失败不应被缓存, 第二次应成功: v=%v err=%v", v, err)
 	}
@@ -221,7 +222,7 @@ func TestCacheLoaderPanicReleasesWaiters(t *testing.T) {
 	go func() {
 		defer close(leaderDone)
 		defer func() { _ = recover() }()
-		_, _ = c.load("panic", func() (any, error) {
+		_, _ = c.load(t.Context(), "panic", func() (any, error) {
 			close(started)
 			<-release
 			panic("test loader panic")
@@ -230,7 +231,7 @@ func TestCacheLoaderPanicReleasesWaiters(t *testing.T) {
 	<-started
 	waiterDone := make(chan error, 1)
 	go func() {
-		_, err := c.load("panic", func() (any, error) {
+		_, err := c.load(t.Context(), "panic", func() (any, error) {
 			return nil, errors.New("waiter incorrectly ran loader")
 		})
 		waiterDone <- err
@@ -266,7 +267,7 @@ func TestCacheLoaderPanicReleasesWaiters(t *testing.T) {
 		t.Fatal("singleflight waiter blocked forever after loader panic")
 	}
 	// inflight 已清理；后续同 key 请求可以重新执行 loader。
-	if got, err := c.load("panic", func() (any, error) { return "recovered", nil }); err != nil || got != "recovered" {
+	if got, err := c.load(t.Context(), "panic", func() (any, error) { return "recovered", nil }); err != nil || got != "recovered" {
 		t.Fatalf("retry after panic failed: got=%v err=%v", got, err)
 	}
 }
@@ -310,11 +311,11 @@ func BenchmarkCacheKeyConcat(b *testing.B) {
 
 func TestCacheExpiredKeysAreReclaimedOnScheduledSweep(t *testing.T) {
 	c := newTTLCache(25 * time.Millisecond)
-	if _, err := c.load("old", func() (any, error) { return "old", nil }); err != nil {
+	if _, err := c.load(t.Context(), "old", func() (any, error) { return "old", nil }); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(40 * time.Millisecond)
-	if _, err := c.load("new", func() (any, error) { return "new", nil }); err != nil {
+	if _, err := c.load(t.Context(), "new", func() (any, error) { return "new", nil }); err != nil {
 		t.Fatal(err)
 	}
 	if got := c.size(); got != 1 {
@@ -341,5 +342,35 @@ func TestConcurrentCacheInitializationAndInvalidation(t *testing.T) {
 	wg.Wait()
 	if s.cacheFor() == nil {
 		t.Fatal("cache was not initialized")
+	}
+}
+
+func TestCacheWaiterCancellation(t *testing.T) {
+	c := newTTLCache(time.Minute)
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		c.load(t.Context(), "k", func() (any, error) { close(started); <-release; return "value", nil })
+	}()
+	<-started
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	wait := make(chan error, 1)
+	go func() {
+		_, err := c.load(ctx, "k", func() (any, error) { return nil, errors.New("unexpected reload") })
+		wait <- err
+	}()
+	select {
+	case err := <-wait:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("cancelled waiter blocked")
+	}
+	close(release)
+	<-done
+	if c.size() != 1 {
+		t.Error("waiter interrupted the original load")
 	}
 }

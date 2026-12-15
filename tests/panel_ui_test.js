@@ -599,8 +599,49 @@ async function homePolling() {
   } finally { h.window.close(); }
 }
 
+async function slowPolling() {
+  const summary = [], live = [];
+  const h = panel('home', u => {
+    const queue = { '/api/summary': summary, '/api/live': live }[u.pathname];
+    if (!queue) return;
+    const request = deferred();
+    queue.push(request);
+    return request.promise;
+  });
+  try {
+    const poll = () => { h.intervals.get(2000)(); h.intervals.get(8000)(); };
+    let cards = 0;
+    const render = h.window.renderNodeCards;
+    h.window.renderNodeCards = s => { cards++; render(s); };
+    poll(); poll(); poll();
+    assert.deepEqual([summary.length, live.length], [1, 1]);
+    summary[0].resolve(reply(h.summary));
+    live[0].resolve(reply({ nodes: [] }));
+    await tick();
+    assert.equal(cards, 1);
+
+    poll();
+    h.query('.tab[data-view="home"]').click();
+    const saved = h.window.refreshAfterNodeMutation();
+    assert.deepEqual([summary.length, live.length], [4, 3]);
+    summary[2].resolve(reply({}, 500));
+    await tick();
+    poll();
+    assert.deepEqual([summary.length, live.length], [4, 3]);
+    assert.doesNotMatch(h.el('toast').textContent, /500/);
+    summary[3].resolve(reply({ ...h.summary, now: 30 }));
+    live[2].resolve(reply({ now: 30, nodes: [] }));
+    await saved;
+    summary[1].resolve(reply({ ...h.summary, now: 10 }));
+    live[1].resolve(reply({ now: 10, nodes: [] }));
+    await tick();
+    assert.equal(h.window.state.summary.now, 30);
+    assert.equal(h.window.state.live.now, 30);
+  } finally { h.window.close(); }
+}
+
 (async () => {
-  for (const test of [homePolling, shareDrawer, shareDownload, statisticalDay, policyNumbers, nodeOutboundDNS, staleNodeEditorSave, onlineIPDrawer, connectionCountStatus]) {
+  for (const test of [homePolling, slowPolling, shareDrawer, shareDownload, statisticalDay, policyNumbers, nodeOutboundDNS, staleNodeEditorSave, onlineIPDrawer, connectionCountStatus]) {
     await test();
     console.log('✓ ' + test.name);
   }

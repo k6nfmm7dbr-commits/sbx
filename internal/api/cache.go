@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -42,7 +43,7 @@ type cacheEntry struct {
 
 // cacheCall 是一次进行中的加载；等待者共享同一结果。
 type cacheCall struct {
-	wg      sync.WaitGroup
+	done    chan struct{}
 	val     any
 	err     error
 	waiters int // 仅在 ttlCache.mu 下读写，便于诊断/测试单飞等待者状态
@@ -58,7 +59,7 @@ func newTTLCache(ttl time.Duration) *ttlCache {
 
 // load 返回 key 对应的缓存值；未命中时调用 fn 加载并缓存。
 // 同一 key 的并发调用只会执行一次 fn。
-func (c *ttlCache) load(key string, fn func() (any, error)) (any, error) {
+func (c *ttlCache) load(ctx context.Context, key string, fn func() (any, error)) (any, error) {
 	c.mu.Lock()
 	now := time.Now()
 	if e, ok := c.items[key]; ok && now.Before(e.exp) {
@@ -69,11 +70,14 @@ func (c *ttlCache) load(key string, fn func() (any, error)) (any, error) {
 	if call, ok := c.inflight[key]; ok {
 		call.waiters++
 		c.mu.Unlock()
-		call.wg.Wait()
-		return call.val, call.err
+		select {
+		case <-call.done:
+			return call.val, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	call := &cacheCall{}
-	call.wg.Add(1)
+	call := &cacheCall{done: make(chan struct{})}
 	c.inflight[key] = call
 	c.mu.Unlock()
 
@@ -83,7 +87,7 @@ func (c *ttlCache) load(key string, fn func() (any, error)) (any, error) {
 	func() {
 		// Loader 在 HTTP 请求路径中执行。若 panic 直接逃出，外层 middleware
 		// 虽会恢复当前请求，但该 key 的 inflight call 会永远留在 map 中，
-		// 所有后续同 key 请求都卡在 WaitGroup。先捕获并完成单飞清理，再重抛
+		// 所有后续同 key 请求都卡在等待队列。先捕获并完成单飞清理，再重抛
 		// 让现有 HTTP panic middleware 记录并处理。
 		defer func() { panicValue = recover() }()
 		val, err = fn()
@@ -95,7 +99,7 @@ func (c *ttlCache) load(key string, fn func() (any, error)) (any, error) {
 			delete(c.inflight, key)
 		}
 		c.mu.Unlock()
-		call.wg.Done()
+		close(call.done)
 		panic(panicValue)
 	}
 
@@ -105,7 +109,7 @@ func (c *ttlCache) load(key string, fn func() (any, error)) (any, error) {
 	if c.inflight[key] != call {
 		// 失效前已开始的请求仅向原等待者交付，不覆盖新一代结果。
 		c.mu.Unlock()
-		call.wg.Done()
+		close(call.done)
 		return val, err
 	}
 	delete(c.inflight, key)
@@ -125,7 +129,7 @@ func (c *ttlCache) load(key string, fn func() (any, error)) (any, error) {
 	}
 	c.mu.Unlock()
 
-	call.wg.Done()
+	close(call.done)
 	return val, err
 }
 
@@ -214,7 +218,7 @@ func (s *Server) cacheKey(kind string, parts ...string) string {
 //   - 命中时连 json.Marshal 都省掉；
 //   - 彻底杜绝"缓存对象被后续请求就地修改"这类并发隐患。
 func (s *Server) serveCachedJSON(w http.ResponseWriter, r *http.Request, code, key string, build func() (any, error)) {
-	v, err := s.cacheFor().load(key, func() (any, error) {
+	v, err := s.cacheFor().load(r.Context(), key, func() (any, error) {
 		obj, berr := build()
 		if berr != nil {
 			return nil, berr
@@ -222,6 +226,9 @@ func (s *Server) serveCachedJSON(w http.ResponseWriter, r *http.Request, code, k
 		return fsx.MarshalCompact(obj)
 	})
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		s.failInternal(w, r, code, err)
 		return
 	}

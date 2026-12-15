@@ -5,16 +5,18 @@ var state = { days: 180, nodeId: null, summary: null, live: null };
 var activeView = 'home';
 
 var inflight = {};
-function api(path, params) {
+function api(path, params, fresh) {
   var key = path + JSON.stringify(params || {});
-  if (inflight[key]) return inflight[key];
+  if (!fresh && inflight[key]) return inflight[key];
   var u = new URL(path, location.origin);
   if (params) Object.keys(params).forEach(function (k) { u.searchParams.set(k, params[k]); });
   var req = fetch(u, { cache: 'no-store' }).then(function (r) {
     if (r.status === 401) { location.replace('/login'); throw new Error('未登录'); }
     if (!r.ok) throw new Error('请求失败 ' + r.status);
     return r.json();
-  }).finally(function () { delete inflight[key]; });
+  });
+  if (fresh) return req;
+  req = req.finally(function () { delete inflight[key]; });
   inflight[key] = req;
   return req;
 }
@@ -1139,11 +1141,28 @@ document.getElementById('logout-button').addEventListener('click', function () {
 });
 
 /* ---------- 启动与轮询 ---------- */
-function loadSummary() { return api('/api/summary').then(renderSummary).catch(function (e) { if (e.message !== '未登录') toast(e.message); }); }
-function loadLive() { return api('/api/live').then(renderLive).catch(function () {}); }
+// 定时刷新复用整条渲染链，主动刷新立即取新数据，旧请求不能覆盖新结果。
+function loadPanel(loader, path, render, poll) {
+  if (poll && loader.pending) return loader.pending;
+  var request = api(path, null, true).then(function (data) {
+    if (loader.pending !== request) return false;
+    render(data);
+    return true;
+  }).catch(function (e) {
+    if (loader.pending !== request) return false;
+    if (loader === loadSummary && e.message !== '未登录') toast(e.message);
+  }).finally(function () {
+    if (loader.pending === request) loader.pending = null;
+  });
+  loader.pending = request;
+  return request;
+}
+function loadSummary(poll) { return loadPanel(loadSummary, '/api/summary', renderSummary, poll); }
+function loadLive(poll) { return loadPanel(loadLive, '/api/live', renderLive, poll); }
 function refreshNodeView(force) {
-  return loadSummary().then(function () {
-    if (activeView === 'node') return loadNodeDaily(force);
+  if (force && loadSummary.pending) return loadSummary.pending;
+  return loadSummary().then(function (current) {
+    if (current !== false && activeView === 'node') return loadNodeDaily(force);
   });
 }
 
@@ -1156,8 +1175,8 @@ function markScrolling() {
   scrollTimer = setTimeout(function () {
     scrolling = false;
     if (activeView !== 'home') return;
-    if (pendingLive) { pendingLive = false; loadLive(); }
-    if (pendingSummary) { pendingSummary = false; loadSummary(); }
+    if (pendingLive) { pendingLive = false; loadLive(true); }
+    if (pendingSummary) { pendingSummary = false; loadSummary(true); }
   }, 180);
 }
 window.addEventListener('scroll', markScrolling, { passive: true });
@@ -1168,12 +1187,12 @@ startEvents();
 setInterval(function () {
   if (document.hidden || activeView !== 'home') return;
   if (scrolling) { pendingLive = true; return; }
-  loadLive();
+  loadLive(true);
 }, 2000);
 setInterval(function () {
   if (document.hidden || activeView !== 'home') return;
   if (scrolling) { pendingSummary = true; return; }
-  loadSummary();
+  loadSummary(true);
 }, 8000);
 setInterval(function () {
   if (document.hidden) return;

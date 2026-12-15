@@ -46,44 +46,13 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	notify, unsub := s.policy.Subscribe()
 	defer unsub()
 
-	// 原子取得快照与版本，并与共享 payload 缓存对齐。版本不一致说明 reconcile
-	// 正好跨过了初始化窗口，重取即可；订阅已经存在，因此之后的更新不会丢。
-	var snap map[string]policy.NodeIPSnapshot
-	var payloads map[string]string
-	for {
-		var snapVer, payloadVer uint64
-		snap, snapVer = s.policy.IPStateSnapshotVersion()
-		payloads, payloadVer = s.ssePayloads()
-		if snapVer == payloadVer {
-			break
-		}
-		// 两版本同源（policy version），正常一两次就收敛；万一上游语义被改
-		// 出永久错位，这里退避一下而不是白烧 CPU。
-		time.Sleep(time.Millisecond)
-	}
-
-	// 首包完整 snapshot。
-	nodes := make([]policy.NodeIPSnapshot, 0, len(snap))
-	for _, ns := range snap {
-		nodes = append(nodes, ns)
-	}
-	sort.Slice(nodes, func(i, j int) bool { return nodes[i].NodeID < nodes[j].NodeID })
-	connectPayload, _ := json.Marshal(map[string]any{"type": "snapshot", "nodes": nodes})
-	if !writeSSE(w, flusher, "snapshot", connectPayload) {
+	// 首包与增量基线来自同一份不可变快照。订阅期间的新变化由 notify 补发。
+	last, lastVer := s.ssePayloads()
+	if !writeSSE(w, flusher, "snapshot", snapshotPayload(last)) {
 		return
 	}
 
-	// last 缓存已推送内容的序列化结果：既做去重判据，又直接复用为发送 payload。
-	// payload 本身来自 ssePayloads() 的跨连接共享缓存（同一策略版本的所有连接
-	// 共用一次序列化结果），本连接的 last 只负责「这个节点我这轮推过没有」。
-	last := make(map[string]string, len(payloads))
-	for id, pl := range payloads {
-		last[id] = pl
-	}
-
-	// 只靠 notify 唤醒（reconcile 每轮都会向所有订阅者扇出 signal），
-	// 无状态变化时不再做任何全量快照与序列化。fallbackTick 仅作保险，
-	// 万一 notify 通道因故未触发也能在 5s 内自愈。
+	// 即使漏掉通知，也会在 5 秒内按版本检查一次。
 	fallback := time.NewTicker(5 * time.Second)
 	defer fallback.Stop()
 	heartbeat := time.NewTicker(15 * time.Second)
@@ -102,23 +71,46 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		case <-fallback.C:
 		}
 
-		payloads, _ = s.ssePayloads()
+		if s.policy.Version() == lastVer {
+			continue
+		}
+		payloads, ver := s.ssePayloads()
 		for id, payload := range payloads {
 			if payload == "" || last[id] == payload {
 				continue
 			}
-			last[id] = payload
 			if !writeSSE(w, flusher, "node", []byte(payload)) {
-				return // 客户端断开
+				return
 			}
 		}
-		// 已删除节点：清掉缓存，避免残留。
-		for id := range last {
-			if _, ok := payloads[id]; !ok {
-				delete(last, id)
-			}
+		last, lastVer = payloads, ver
+	}
+}
+
+// 首包按节点 ID 排序，复用已经编码的节点 JSON。
+func snapshotPayload(payloads map[string]string) []byte {
+	var small [128]string
+	ids := small[:0]
+	if len(payloads) > len(small) {
+		ids = make([]string, 0, len(payloads))
+	}
+	size := 32
+	for id, p := range payloads {
+		if p != "" {
+			ids = append(ids, id)
+			size += len(p) + 1
 		}
 	}
+	sort.Strings(ids)
+	buf := make([]byte, 0, size)
+	buf = append(buf, `{"nodes":[`...)
+	for i, id := range ids {
+		if i != 0 {
+			buf = append(buf, ',')
+		}
+		buf = append(buf, payloads[id]...)
+	}
+	return append(buf, `],"type":"snapshot"}`...)
 }
 
 // marshalSnap 序列化节点快照；失败返回空串（调用方跳过该节点）。
