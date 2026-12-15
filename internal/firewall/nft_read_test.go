@@ -142,3 +142,24 @@ func swapRunCmd(fn func(context.Context, ...string) (int, string, string)) func(
 	runCmdFn = fn
 	return func() { runCmdFn = old }
 }
+
+func TestNftReadWaiterCancellation(t *testing.T) {
+	call := &nftReadCall{done: make(chan struct{})}
+	defer close(call.done)
+	n := &Nft{inflight: call}
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() {
+		_, err := n.Read(ctx)
+		result <- err
+	}()
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) || n.inflight != call {
+			t.Fatalf("waiter cancellation affected shared read: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("canceled waiter blocked behind shared read")
+	}
+}

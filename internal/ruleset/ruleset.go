@@ -253,20 +253,15 @@ func CompileManual(ctx context.Context, dir, name string) (bool, error) {
 		return false, err
 	}
 	path := ListPath(dir, name)
-	f, err := os.Open(path)
+	data, err := readBoundedRegular(path, maxSize)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
 		return false, fmt.Errorf("读取 %s 失败: %w", path, err)
 	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
-	if err != nil {
-		return true, fmt.Errorf("读取 %s 失败: %w", path, err)
-	}
-	if len(data) > maxSize {
-		return true, fmt.Errorf("手工规则集 %s 过大", name)
+	if data == nil {
+		return true, fmt.Errorf("手工规则集 %s 过大或不是普通文件", name)
 	}
 	if err := compile(ctx, dir, name, data, path); err != nil {
 		return true, err

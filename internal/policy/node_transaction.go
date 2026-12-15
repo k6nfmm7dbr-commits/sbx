@@ -70,7 +70,8 @@ func (s *Service) TransitionPending() bool { return s.HasNodeTransition() || s.H
 
 func readSavedFile(path string) (savedFile, error) {
 	b := savedFile{Path: path}
-	info, err := os.Stat(path)
+	// Atomic replacement cannot restore a link from a snapshot of its target.
+	info, err := os.Lstat(path)
 	if err != nil {
 		return b, err
 	}

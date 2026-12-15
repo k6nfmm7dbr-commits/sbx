@@ -403,3 +403,13 @@ func containsDomain(f sourceFile, want string) bool {
 	}
 	return false
 }
+
+func TestCompileManualRejectsDanglingLink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink(filepath.Join(dir, "missing"), ListPath(dir, "Google")); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := CompileManual(context.Background(), dir, "Google"); !found || err == nil {
+		t.Fatalf("broken override must prevent upstream fallback: found=%v err=%v", found, err)
+	}
+}

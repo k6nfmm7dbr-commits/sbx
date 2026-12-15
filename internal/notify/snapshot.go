@@ -81,20 +81,16 @@ func BuildSnapshot(cfg *config.Config, db *sql.DB, kind, day string, slot time.T
 	// 时间一律按配置时区呈现，避免跨时区部署下"日期与时刻互相矛盾"。
 	slot = slot.In(traffic.Location(cfg.TZ))
 
-	rows, err := traffic.QDaily(db, maxHistoryDays, "")
+	rows, err := traffic.QDailyThrough(db, maxHistoryDays, day)
 	if err != nil {
 		return nil, fmt.Errorf("查询每日流量失败: %w", err)
 	}
 
 	s := &Snapshot{Kind: kind, Day: day, Slot: slot}
 
-	// QDaily 返回升序（旧 → 新），这里反向遍历得到"新 → 旧"的展示顺序。
+	// 按新到旧的展示顺序遍历。
 	for i := len(rows) - 1; i >= 0; i-- {
 		r := rows[i]
-		// 只保留不晚于主体的日期：日报因此天然排除"刚开始的今天"。
-		if r.Day > day {
-			continue
-		}
 		dr := DayRow{
 			Day:    r.Day,
 			Totals: Totals{Rx: r.Rx, Tx: r.Tx, RxPkts: r.RxPkts, TxPkts: r.TxPkts},

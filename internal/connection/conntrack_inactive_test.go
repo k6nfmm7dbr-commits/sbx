@@ -28,6 +28,19 @@ func TestConntrackEmptyFileReportsInactive(t *testing.T) {
 	}
 }
 
+func TestConntrackCountsBeforeFiltering(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "nf_conntrack")
+	text := " \t\r\nshort\nipv4 2 tcp 6 100 TIME_WAIT src=1.2.3.4 dport=22\n" +
+		"ipv4 2 udp 17 100 src=1.2.3.4 sport=1234 dport=53 bytes=10 bytes=20"
+	if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := ReadConntrack(p)
+	if !got.Available || got.Entries != 3 || len(got.Flows) != 1 || got.Flows[0].Bytes != 30 {
+		t.Fatalf("unexpected result: %+v", got)
+	}
+}
+
 // 只有空白行也算空表。
 func TestConntrackWhitespaceOnlyIsInactive(t *testing.T) {
 	dir := t.TempDir()

@@ -32,7 +32,7 @@ type Nft struct {
 
 // nftReadCall 是一次进行中的读取；等待者共享同一结果。
 type nftReadCall struct {
-	wg   sync.WaitGroup
+	done chan struct{}
 	snap Snapshot
 	err  error
 }
@@ -49,17 +49,20 @@ func (n *Nft) Read(ctx context.Context) (snap Snapshot, err error) {
 	n.mu.Lock()
 	if call := n.inflight; call != nil {
 		n.mu.Unlock()
-		call.wg.Wait()
-		return call.snap, call.err
+		select {
+		case <-call.done:
+			return call.snap, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	call := &nftReadCall{}
-	call.wg.Add(1)
+	call := &nftReadCall{done: make(chan struct{})}
 	n.inflight = call
 	n.mu.Unlock()
 
 	// readOnce 只处理外部命令和 JSON。即使未来某个解析分支出现 panic，
 	// 也必须完成 single-flight 清理并唤醒等待者；否则 n.inflight 会永久卡住，
-	// 后续每一轮采集都会阻塞在 WaitGroup 上，最终表现为整个守护进程停摆。
+	// 后续每一轮采集都会等待同一次未完成的读取。
 	func() {
 		defer func() {
 			if rec := recover(); rec != nil {
@@ -74,7 +77,7 @@ func (n *Nft) Read(ctx context.Context) (snap Snapshot, err error) {
 	n.inflight = nil
 	call.snap, call.err = snap, err
 	n.mu.Unlock()
-	call.wg.Done()
+	close(call.done)
 	return snap, err
 }
 

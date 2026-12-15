@@ -76,3 +76,26 @@ func TestRuleDataStartupRejectsChangedCandidate(t *testing.T) {
 		t.Fatalf("restored data: %q %v", got, e)
 	}
 }
+
+func TestRuleDataRejectsSymlinkBeforeJournal(t *testing.T) {
+	panel, _, conf := lifecyclePolicy(t)
+	writeLifecycle(t, panel.nodesFile, lifecycleNode)
+	path := filepath.Join(panel.appDir, "linked-rule")
+	target := filepath.Join(panel.appDir, "operator-rule")
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	for _, exists := range []bool{false, true} {
+		if exists {
+			writeLifecycle(t, target, "old")
+		}
+		files := []DataFile{{Path: path, Data: []byte("new")}}
+		err := panel.ApplyDataFiles(context.Background(), conf, []byte(lifecycleNode), nil, files, nil, nil)
+		if err == nil || panel.HasNodeTransition() {
+			t.Fatalf("expected preflight failure, got %v", err)
+		}
+		if got, err := os.Readlink(path); err != nil || got != target {
+			t.Fatalf("link lost: %q %v", got, err)
+		}
+	}
+}

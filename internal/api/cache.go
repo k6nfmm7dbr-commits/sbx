@@ -91,7 +91,9 @@ func (c *ttlCache) load(key string, fn func() (any, error)) (any, error) {
 	if panicValue != nil {
 		c.mu.Lock()
 		call.err = fmt.Errorf("cache loader panic: %v", panicValue)
-		delete(c.inflight, key)
+		if c.inflight[key] == call {
+			delete(c.inflight, key)
+		}
 		c.mu.Unlock()
 		call.wg.Done()
 		panic(panicValue)
@@ -100,6 +102,12 @@ func (c *ttlCache) load(key string, fn func() (any, error)) (any, error) {
 	completedAt := time.Now()
 	c.mu.Lock()
 	call.val, call.err = val, err
+	if c.inflight[key] != call {
+		// 失效前已开始的请求仅向原等待者交付，不覆盖新一代结果。
+		c.mu.Unlock()
+		call.wg.Done()
+		return val, err
+	}
 	delete(c.inflight, key)
 	if err == nil {
 		c.items[key] = cacheEntry{val: val, exp: completedAt.Add(c.ttl)}
@@ -124,7 +132,8 @@ func (c *ttlCache) load(key string, fn func() (any, error)) (any, error) {
 // invalidate 清空全部缓存（策略保存后调用）。
 func (c *ttlCache) invalidate() {
 	c.mu.Lock()
-	c.items = map[string]cacheEntry{}
+	clear(c.items)
+	clear(c.inflight)
 	c.cleanupAt = time.Time{}
 	c.mu.Unlock()
 }

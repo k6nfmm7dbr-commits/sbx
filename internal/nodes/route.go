@@ -174,6 +174,13 @@ func BuildRoute(cfg map[string]any, list []Node, ruleSetDir string) error {
 	if !ok {
 		return fmt.Errorf("读取 sing-box 配置失败: route 必须是对象")
 	}
+	for _, key := range []string{"rules", "rule_set"} {
+		if raw := route[key]; raw != nil {
+			if _, ok := raw.([]any); !ok {
+				return fmt.Errorf("读取 sing-box 配置失败: route.%s 必须是数组", key)
+			}
+		}
+	}
 	final, _ := route["final"].(string)
 	if final == "" {
 		final = "direct"

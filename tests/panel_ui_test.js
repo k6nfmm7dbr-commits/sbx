@@ -573,8 +573,34 @@ async function connectionCountStatus() {
   } finally { h.window.close(); }
 }
 
+async function homePolling() {
+  const summary = deferred();
+  let live = { nodes: [{ id: 1, rate: { rx: 12, tx: 34 } }] };
+  const h = panel('home', u => {
+    if (u.pathname === '/api/summary') return summary.promise;
+    if (u.pathname === '/api/live') return reply(live);
+  });
+  try {
+    await tick();
+    let renders = 0;
+    const render = h.window.renderNodeCards;
+    h.window.renderNodeCards = s => { renders++; render(s); };
+    summary.resolve(reply(h.summary));
+    await tick();
+    assert.deepEqual([renders, h.byPath('/api/live').length], [1, 1]);
+    const up = h.query('[data-node-live="1"][data-kind="rate-up"]');
+    assert.equal(up.textContent, '↑ 12 B/s');
+    live = { nodes: [] };
+    h.intervals.get(2000)();
+    await tick();
+    assert.equal(h.byPath('/api/live').length, 2);
+    assert.equal(up.textContent, '—');
+    assert.equal(h.query('[data-node-live="1"][data-kind="rate-down"]').textContent, '—');
+  } finally { h.window.close(); }
+}
+
 (async () => {
-  for (const test of [shareDrawer, shareDownload, statisticalDay, policyNumbers, nodeOutboundDNS, staleNodeEditorSave, onlineIPDrawer, connectionCountStatus]) {
+  for (const test of [homePolling, shareDrawer, shareDownload, statisticalDay, policyNumbers, nodeOutboundDNS, staleNodeEditorSave, onlineIPDrawer, connectionCountStatus]) {
     await test();
     console.log('✓ ' + test.name);
   }

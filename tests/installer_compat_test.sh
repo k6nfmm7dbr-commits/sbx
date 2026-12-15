@@ -213,5 +213,7 @@ printf 'PASS: bounded public probes, strict SNI, panel port preflight and restar
   SB_VERSION_PIN=''
   expect 1 sb_kernel_needs_change 1.15.0
   expect 0 sb_kernel_needs_change 1.14.2
+  expect 0 sb_kernel_needs_change 1.14.3
+  expect 1 sb_kernel_needs_change "$SB_VERSION_DEFAULT"
 )
 printf 'PASS: unattended option validation and exact kernel pin\n'

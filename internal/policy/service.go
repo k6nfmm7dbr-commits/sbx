@@ -638,11 +638,19 @@ func (s *Service) DeleteNode(ctx context.Context, nodeID string) error {
 	delete(s.appliedIPLimit, nodeID)
 	delete(s.appliedRate, nodeID)
 	s.mu.Lock()
+	_, hadState := s.states[nodeID]
+	_, hadIPs := s.ipSnaps[nodeID]
 	delete(s.states, nodeID)
 	delete(s.ipSnaps, nodeID)
 	delete(s.activeIPs, nodeID)
 	delete(s.activeTCP, nodeID)
+	if hadState || hadIPs {
+		s.version++
+	}
 	s.mu.Unlock()
+	if hadState || hadIPs {
+		s.signalNotify()
+	}
 	s.runMu.Unlock()
 	// reconcile 会重建 nft（该节点已不在 list，规则自然清除）。
 	return s.reconcile(ctx)

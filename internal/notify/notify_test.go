@@ -77,6 +77,24 @@ func newTestManager(t *testing.T) (*Manager, *database.DB) {
 	return m, db
 }
 
+func TestSnapshotCutoffBeforeHistoryLimit(t *testing.T) {
+	_, db := newTestManager(t)
+	_, err := db.Exec(`WITH RECURSIVE days(n) AS (
+		VALUES(0) UNION ALL SELECT n+1 FROM days WHERE n < ?
+	) INSERT INTO daily(day,scope,rx)
+	SELECT date('2026-01-02', '-' || n || ' days'), 'node:a', 1 FROM days`, maxHistoryDays)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := BuildSnapshot(testConfig(), db.DB, KindDaily, "2026-01-01", time.Date(2026, 1, 2, 0, 5, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Days) != maxHistoryDays || s.Grand.Rx != maxHistoryDays || s.Days[0].Day != s.Day {
+		t.Fatalf("days=%d grand=%d", len(s.Days), s.Grand.Rx)
+	}
+}
+
 func senderOf(t *testing.T, m *Manager) *fakeSender {
 	t.Helper()
 	f, ok := m.sender.(*fakeSender)

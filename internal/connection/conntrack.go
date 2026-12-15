@@ -76,7 +76,7 @@ func ReadConntrack(path string) ConntrackResult {
 	}
 	// b 只读视图的约束由 ownedString 文档明确说明：解析期间不可修改，长期存储子串前需 Clone。
 	text := ownedString(b)
-	entries := countEntries(text)
+	flows, entries := parseConntrack(text)
 	if entries == 0 {
 		// 文件存在可读却一条都没有：内核未真正跟踪连接（缺少引用 ct 的规则）。
 		// 作为判活数据源它不可用，必须让上层回退 /proc；Inactive 用于区分
@@ -84,42 +84,10 @@ func ReadConntrack(path string) ConntrackResult {
 		return ConntrackResult{Available: false, Inactive: true}
 	}
 	return ConntrackResult{
-		Flows:     ParseConntrack(text),
+		Flows:     flows,
 		Available: true,
 		Entries:   entries,
 	}
-}
-
-// countEntries 统计 conntrack 文件的非空行数（= 内核当前跟踪的条目总数）。
-//
-// 稳定性注记（v3.0.10）：本函数每秒被 policy reconcile 调用一次，早期实现用
-// strings.Split 把整个文件切成 []string——对几十万字节、上千行的 conntrack 表，
-// 这会每次调用多分配一个行切片数组并显著增加 GC 压力（真机 A/B 实测：sbx-core
-// 空载即烧 ~5% 单核，8 个 GC worker 线程各累计 2 小时+）。这里改为索引扫描，
-// 零额外分配，行为不变。
-func countEntries(text string) int {
-	n := 0
-	start := 0
-	for i := 0; i <= len(text); i++ {
-		if i != len(text) && text[i] != '\n' {
-			continue
-		}
-		if lineHasNonSpace(text[start:i]) {
-			n++
-		}
-		start = i + 1
-	}
-	return n
-}
-
-// lineHasNonSpace 判断行内是否存在非空白字符（空格/制表/回车之外）。
-func lineHasNonSpace(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] != ' ' && s[i] != '\t' && s[i] != '\r' {
-			return true
-		}
-	}
-	return false
 }
 
 // ParseConntrack 解析 conntrack 文本，保留 tcp ESTABLISHED 与 udp 已建立流。
@@ -135,18 +103,21 @@ func lineHasNonSpace(s string) bool {
 // 索引扫描 + 复用字段缓冲，字段语义与顺序完全不变（含 fields[2]/fields[5] 的
 // 位置约定与「首见 src/sport/dport、累加全部 bytes=」规则）。
 func ParseConntrack(text string) []ConntrackFlow {
-	out := make([]ConntrackFlow, 0, 64)
-	fields := make([]string, 0, 24) // 跨行复用：字段是原串子串，共享底层不拷贝
+	out, _ := parseConntrack(text)
+	return out
+}
 
-	start := 0
-	for i := 0; i <= len(text); i++ {
-		if i != len(text) && text[i] != '\n' {
+func parseConntrack(text string) ([]ConntrackFlow, int) {
+	out := []ConntrackFlow{}
+	fields := make([]string, 0, 24)
+	entries := 0
+	for line := range strings.SplitSeq(text, "\n") {
+		fields = splitFields(line, fields[:0])
+		// 在协议和状态过滤前统计所有非空行，避免每次采集单独扫表。
+		if len(fields) == 0 {
 			continue
 		}
-		line := text[start:i]
-		start = i + 1
-
-		fields = splitFields(line, fields[:0])
+		entries++
 		// 固定头部：l3 l4 proto num [timeout] [state] src=...
 		// TCP 有 state 字段（ESTABLISHED/SYN_SENT/...），UDP 没有。
 		if len(fields) < 6 {
@@ -190,9 +161,12 @@ func ParseConntrack(text string) []ConntrackFlow {
 		if f.SrcIP == "" || f.DstPort == 0 {
 			continue
 		}
+		if len(out) == 0 {
+			out = make([]ConntrackFlow, 0, 64)
+		}
 		out = append(out, f)
 	}
-	return out
+	return out, entries
 }
 
 // splitFields 按空白切分（等价 strings.Fields 的字段序列），但把结果追加进

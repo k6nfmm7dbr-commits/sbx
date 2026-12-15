@@ -14,6 +14,33 @@ import (
 
 // 审计项「HTTP API 缓存/节流」要求的测试：命中、过期、并发访问。
 
+func TestInvalidateDuringLoad(t *testing.T) {
+	c := newTTLCache(time.Minute)
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		c.load("same", func() (any, error) { close(started); <-release; return "old", nil })
+	}()
+	<-started
+	c.invalidate()
+	// 若失效未隔离旧加载，先释放它，避免回归测试死锁。
+	c.mu.Lock()
+	pending := c.inflight["same"] != nil
+	c.mu.Unlock()
+	if pending {
+		close(release)
+		<-done
+		t.Fatal("old request still visible")
+	}
+	c.load("same", func() (any, error) { return "fresh", nil })
+	close(release)
+	<-done
+	got, _ := c.load("same", func() (any, error) { return "unexpected reload", nil })
+	if got != "fresh" {
+		t.Fatalf("got %v", got)
+	}
+}
+
 func TestCacheHitAvoidsRebuild(t *testing.T) {
 	c := newTTLCache(time.Minute)
 	var calls int32

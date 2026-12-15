@@ -82,6 +82,16 @@ func sseTestServer(t *testing.T, nodesJSON string) (*Server, *policy.Service) {
 }
 
 // 同一策略版本反复取 payload 必须只序列化一次；版本变化后重建。
+func BenchmarkSSEWarmCache(b *testing.B) {
+	s := &Server{policy: new(policy.Service)}
+	s.ssePayloads()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		s.ssePayloads()
+	}
+}
+
 func TestSSEPayloadsSharedAcrossConnections(t *testing.T) {
 	s, pol := sseTestServer(t,
 		`{"nodes":[{"id":1,"type":"vless","port":10001,"uuid":"u","name":"n1"}]}`)

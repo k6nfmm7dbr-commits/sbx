@@ -103,8 +103,19 @@ func TestDeleteNodeCleansIPState(t *testing.T) {
 	if err := nodes.SaveNodesFile(s.nodesPath(), []nodes.Node{}); err != nil {
 		t.Fatal(err)
 	}
+	before := s.Version()
+	ch, cancel := s.Subscribe()
+	defer cancel()
 	if err := s.DeleteNode(ctx, "1"); err != nil {
 		t.Fatal(err)
+	}
+	if s.Version() == before {
+		t.Fatal("stale version")
+	}
+	select {
+	case <-ch:
+	default:
+		t.Fatal("missing notification")
 	}
 	if _, ok := s.ipStates["1"]; ok {
 		t.Fatal("删除节点后 ipStates 应清空")

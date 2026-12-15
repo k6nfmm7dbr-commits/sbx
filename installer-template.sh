@@ -7,7 +7,7 @@
 set -Eeuo pipefail
 
 APP_NAME="SBX"
-APP_VERSION="3.0.30"
+APP_VERSION="3.0.31"
 
 # SBX_ROOT 仅用于测试/沙箱安装（把整套目录挪到前缀下），正常安装留空
 ROOT="${SBX_ROOT:-}"
@@ -608,7 +608,7 @@ gh_url() { [[ -n "$GH_PROXY" ]] && echo "${GH_PROXY%/}/$1" || echo "$1"; }
 
 # sing-box 供应链校验：官方 Release 不提供逐文件 checksum，本项目 pin 版本 + sha256。
 # 升级 sing-box 版本时必须同步更新此表（下载官方包后 sha256sum）。
-SB_VERSION_DEFAULT="1.14.3"
+SB_VERSION_DEFAULT="1.14.9"
 sb_expected_sha() {  # sb_expected_sha <filename> → 打印期望 sha256（无则输出空）
   awk -v n="$1" '$2==n{print $1}' <<'SBHASH'
 eba8cb5fac26a7f9a03ea974dfa7334ce2f21d5d99e9bb8cbf599fb3ef00fc02  sing-box-1.14.3-linux-386-musl.tar.gz
@@ -623,6 +623,18 @@ e2bdf179c15a3652955dc44867e33ca0965c9c9b91b34267dcc5a5d639a5feee  sing-box-1.14.
 aa4e608a6379308c9ba84109512bd84fb6d0055ec616b36ea89d47b435ac3d2f  sing-box-1.14.3-linux-riscv64-musl.tar.gz
 fe3620f67cac8e8d69f911116e255cb4e301fe2883cecd4b478cbe5dd97e2ba8  sing-box-1.14.3-linux-riscv64.tar.gz
 6f63ecbdda61fbdd9ae4609f03a05e5d4e15b41bf08de51878e83b94967af74e  sing-box-1.14.3-linux-s390x.tar.gz
+556861ecc1d637709d61dd4a9c2456884ade6b6b0dc1fb3f81007af3c93a4f68  sing-box-1.14.9-linux-386-musl.tar.gz
+b398d04fd8a63041278f01994c86394a2daf5f66cdabfded2887ea25a01e74ad  sing-box-1.14.9-linux-386.tar.gz
+c2fb424dcdea87e0e17df60dfc87d42bed3e729c8b5ef01d3343c26ac3509f71  sing-box-1.14.9-linux-amd64-musl.tar.gz
+24cadd90f6907ea0c5786a7dd61a3bfc1aa6b6fd0c4455fcf8737b57f6018f33  sing-box-1.14.9-linux-amd64.tar.gz
+798cc2578d0dc756e7f0326dad9c9ec50dcfe9257cbfcda3c2cb09899e66ed06  sing-box-1.14.9-linux-arm64-musl.tar.gz
+4b5430e10694163a03abe0781213a4e1d9120394c21b65edcd6337d1b3a0d505  sing-box-1.14.9-linux-arm64.tar.gz
+3328a6a92a3b9a35f94a39977b688561070958a7666cfb44c9b7be55767f486d  sing-box-1.14.9-linux-armv6.tar.gz
+ebd1306272c570a7664231e1428cf2bcb2b9b41775b7ad9f972d9f97157c3fb6  sing-box-1.14.9-linux-armv7-musl.tar.gz
+10c9e594182f92185281fd7c860d50541ccbff7c2b95bfb141e7c006ab8a3cba  sing-box-1.14.9-linux-armv7.tar.gz
+8e886db88777a2bd55a6f3336bfe3f847c2d0ec34658588593e0a5558e317695  sing-box-1.14.9-linux-riscv64-musl.tar.gz
+57866ecbc89e555e373bed8cdac946c98f5b0cd5662a94a46fa62899535c31a1  sing-box-1.14.9-linux-riscv64.tar.gz
+9e048e5af1c4814f9ce006fe5ffa7530c9d3834fdcb44cd5597f5a3c779813d0  sing-box-1.14.9-linux-s390x.tar.gz
 SBHASH
 }
 

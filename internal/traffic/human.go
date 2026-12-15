@@ -85,6 +85,18 @@ func QDaily(db *sql.DB, days int, scope string) ([]DailyRow, error) {
 				"FROM daily WHERE scope LIKE 'node:%' GROUP BY day ORDER BY day DESC LIMIT ?",
 			days)
 	}
+	return scanDaily(rows, err)
+}
+
+// QDailyThrough 按日期升序返回截至 day（含）最近 days 天的全部节点合计。
+func QDailyThrough(db *sql.DB, days int, day string) ([]DailyRow, error) {
+	return scanDaily(db.Query(
+		"SELECT day, SUM(rx), SUM(tx), SUM(rx_pkts), SUM(tx_pkts) "+
+			"FROM daily WHERE day<=? AND scope LIKE 'node:%' GROUP BY day ORDER BY day DESC LIMIT ?",
+		day, days))
+}
+
+func scanDaily(rows *sql.Rows, err error) ([]DailyRow, error) {
 	if err != nil {
 		return nil, err
 	}

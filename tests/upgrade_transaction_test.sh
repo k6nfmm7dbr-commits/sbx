@@ -130,7 +130,7 @@ set -euo pipefail
 # Fixture identity (old/new differs only in this line).
 new=1
 if [[ "$1" == version ]]; then
-  echo 'sbx-core v3.0.30'
+  echo 'sbx-core v3.0.31'
   exit 0
 fi
 printf 'core %s %s\n' "$new" "$*" >> "$MOCK_TMP/calls"
@@ -179,7 +179,7 @@ reset() {
   cp "$tmp/invoker" "$app/sbx.sh"
   printf old-wrapper > "$bin/sbx"
   cp "$tmp/old-core" "$bin/sbx-core"
-  printf '#!/usr/bin/env bash\necho sing-box version 1.14.3\n' > "$bin/sing-box"
+  printf '#!/usr/bin/env bash\necho sing-box version 1.14.9\n' > "$bin/sing-box"
   chmod 755 "$bin/sbx-core" "$bin/sing-box"
   printf old-panel > "$app/panel.json"
   printf old-nodes > "$app/custom-nodes.json"
@@ -352,7 +352,7 @@ cat > "$tmp/archive/sing-box" <<'MOCK'
 kernel=new
 case "$1" in
   version)
-    ver=1.14.3
+    ver=1.14.9
     [[ "$MOCK_FAIL" != unsupported ]] || ver=1.13.0
     printf 'sing-box version %s\n' "$ver"
     [[ "$MOCK_FAIL" != version ]] ;;

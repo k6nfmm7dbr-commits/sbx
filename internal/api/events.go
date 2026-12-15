@@ -146,12 +146,13 @@ func marshalSnap(ns policy.NodeIPSnapshot) string {
 // 正确性依据：Version() 在每次 reconcile 发布新快照时单调自增（mu 保护），
 // 版本不变则快照必然不变——缓存不可能返回过期内容。
 func (s *Server) ssePayloads() (map[string]string, uint64) {
-	snap, ver := s.policy.IPStateSnapshotVersion()
 	s.sseMu.Lock()
 	defer s.sseMu.Unlock()
-	if s.sseVer == ver && s.sseCache != nil {
-		return s.sseCache, ver
+	// 命中时只读版本，避免每个浏览器都复制节点和在线 IP。
+	if s.sseCache != nil && s.sseVer == s.policy.Version() {
+		return s.sseCache, s.sseVer
 	}
+	snap, ver := s.policy.IPStateSnapshotVersion()
 	payloads := make(map[string]string, len(snap))
 	for id, ns := range snap {
 		payloads[id] = marshalSnapFn(ns)

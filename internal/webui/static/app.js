@@ -268,15 +268,13 @@ function renderLive(v) {
   }
   var els = liveElements();
   for (var i = 0; i < els.live.length; i++) {
-    var el = els.live[i];
+    var el = els.live[i], kind = el.getAttribute('data-kind');
+    if (kind !== 'rate-up' && kind !== 'rate-down') continue;
     var id = el.getAttribute('data-node-live'), n = byId[id];
-    if (!n) continue;
-    var kind = el.getAttribute('data-kind');
-    var paused = !!n.paused || !!pausedById[String(id)];
-    var txt;
-    if (kind === 'rate-up') txt = live && !paused ? '↑ ' + fmtRate(n.rate.rx) : '—';
-    else if (kind === 'rate-down') txt = live && !paused ? '↓ ' + fmtRate(n.rate.tx) : '—';
-    else continue;
+    var txt = '—';
+    if (live && n && n.rate && !n.paused && !pausedById[id]) {
+      txt = kind === 'rate-up' ? '↑ ' + fmtRate(n.rate.rx) : '↓ ' + fmtRate(n.rate.tx);
+    }
     // 值相同就不写：无谓的 textContent 赋值会白白触发样式/布局失效。
     if (el.textContent !== String(txt)) el.textContent = txt;
   }
@@ -1164,7 +1162,8 @@ function markScrolling() {
 }
 window.addEventListener('scroll', markScrolling, { passive: true });
 
-loadSummary().then(function () { if (activeView === 'home') loadLive(); });
+// 首页和节点详情已由初始导航加载概览。
+if (activeView === 'daily' || activeView === 'manage') loadSummary();
 startEvents();
 setInterval(function () {
   if (document.hidden || activeView !== 'home') return;

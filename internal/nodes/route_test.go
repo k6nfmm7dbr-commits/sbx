@@ -492,3 +492,14 @@ func TestBuildRouteAlwaysAllowsConnectivityProbes(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildRouteRejectsMalformedCollections(t *testing.T) {
+	for _, key := range []string{"rules", "rule_set"} {
+		cfg := routeCfg("")
+		route := cfg["route"].(map[string]any)
+		route[key] = "operator-value"
+		if err := BuildRoute(cfg, nil, ""); err == nil || route[key] != "operator-value" {
+			t.Fatalf("invalid route.%s silently replaced: %v, %v", key, route, err)
+		}
+	}
+}
