@@ -45,7 +45,7 @@ done < SHA256SUMS
 # installer APP_VERSION == Go internal/version == 二进制 version 输出。
 # 本项目不依赖 Git Tag，因此不存在也不检查任何 Git Tag。
 GO_VER="$(grep '^const Version = ' "$ROOT/internal/version/version.go" | sed 's/.*"\(.*\)".*/\1/')"
-APP_VER="$(grep -m1 '^APP_VERSION=' "$ROOT/installer-template.sh" | sed -E 's/^APP_VERSION="?([^"]+)"?.*/\1/')"
+APP_VER="$(grep -m1 '^APP_VERSION=' "$ROOT/sbx.sh" | sed -E 's/^APP_VERSION="?([^"]+)"?.*/\1/')"
 BIN_VER="$(./sbx-core-linux-amd64 version | sed 's/^sbx-core v//')"
 
 [[ "$GO_VER" == "$APP_VER" ]] || fail "internal/version($GO_VER) 与 installer APP_VERSION($APP_VER) 不一致"

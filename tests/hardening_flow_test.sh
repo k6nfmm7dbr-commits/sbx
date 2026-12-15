@@ -8,7 +8,7 @@
 # 测试的逻辑与发布安装器里的逻辑同源（区块提取 + 真实入口）。
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TPL="$ROOT/installer-template.sh"
+TPL="$ROOT/sbx.sh"
 PASS=0; FAIL=0
 
 ck() { # ck <名称> <期望rc> <实际rc>

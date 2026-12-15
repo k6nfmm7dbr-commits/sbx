@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# installer_flow_test.sh — 从 installer-template.sh 提取 fw_apply / ensure_panel_conf
+# installer_flow_test.sh — 从 sbx.sh 提取 fw_apply / ensure_panel_conf
 # 真实实现，验证：失败必须向上传递、损坏 panel.json 不被吞掉也不被覆盖。
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TPL="$ROOT/installer-template.sh"
+TPL="$ROOT/sbx.sh"
 PASS=0; FAIL=0
 ck() { if [[ "$3" == "$2" ]]; then PASS=$((PASS+1)); echo "  [PASS] $1"; else FAIL=$((FAIL+1)); echo "  [FAIL] $1 (期望 $2 实得 $3)"; fi; }
 

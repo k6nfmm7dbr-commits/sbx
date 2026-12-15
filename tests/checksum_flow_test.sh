@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# checksum_flow_test.sh — 从 installer-template.sh 提取真实的校验函数，
+# checksum_flow_test.sh — 从 sbx.sh 提取真实的校验函数，
 # 用固定夹具验证：存在/缺失/重复/错误 hash/格式异常 五类行为。
 # 保证“测试的逻辑”与“发布安装器里的逻辑”永远同源。
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TPL="$ROOT/installer-template.sh"
+TPL="$ROOT/sbx.sh"
 PASS=0; FAIL=0
 
 ck() { # ck <名称> <期望rc> <实际rc>

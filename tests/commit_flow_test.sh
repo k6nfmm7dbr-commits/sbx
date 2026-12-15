@@ -5,7 +5,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export SBX_LOCK="$tmp/shared.lock" SB_CONF="$tmp/config.json"
-sed -n '/^export SBX_LOCK=/,/^# <<< commit-node-flow/p' "$root/installer-template.sh" > "$tmp/functions"
+sed -n '/^export SBX_LOCK=/,/^# <<< commit-node-flow/p' "$root/sbx.sh" > "$tmp/functions"
 # shellcheck source=/dev/null
 source "$tmp/functions"
 err() { echo "$*" >&2; }

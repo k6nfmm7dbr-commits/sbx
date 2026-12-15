@@ -110,4 +110,4 @@ JSON 只含一个节点的出站配置，需合入客户端的 `outbounds` 数�
 
 ## 许可
 
-SBX 自有代码使用 [MIT 许可证](LICENSE)。sing-box、规则数据及依赖的许可见[第三方说明](THIRD_PARTY_NOTICES.md)。
+SBX 自有代码使用 [MIT 许可证](LICENSE)。sing-box、规则数据及依赖的许可见[第三方说明](docs/THIRD_PARTY_NOTICES.md)。
