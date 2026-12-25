@@ -1016,3 +1016,25 @@ input::placeholder { color: var(--text-3); opacity: 1; }
 
 /* port forwarding */
 .forward-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px;border-bottom:1px solid var(--line,#e5e5ea)}.forward-row:last-child{border-bottom:0}.forward-route{display:flex;align-items:center;gap:12px;min-width:0}.forward-route>div{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.forward-arrow{color:var(--muted,#8e8e93);font-size:18px}.protocol-badge{font-size:11px;font-weight:700;letter-spacing:.05em;padding:5px 7px;border-radius:7px;background:#e8f2ff;color:#1677d2}.protocol-badge.udp{background:#f1eaff;color:#7048c8}.forward-actions{display:flex;align-items:center;gap:8px}.switch-row.compact{gap:7px}.status-text{font-size:12px;color:var(--muted,#8e8e93);white-space:nowrap}.forward-modal-mask{display:none;position:fixed;inset:0;background:#0005;z-index:20;align-items:center;justify-content:center;padding:20px}.forward-modal-mask.show{display:flex}.forward-modal{width:min(520px,100%);padding:24px;border-radius:20px;display:grid;gap:16px}.forward-modal h3{margin:0}.forward-modal label{display:grid;gap:7px;font-size:13px;font-weight:600}.forward-modal input,.forward-modal select{width:100%;box-sizing:border-box}.forward-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.empty-state{text-align:center;padding:44px;color:var(--muted,#8e8e93);line-height:2}@media(max-width:600px){.forward-row{align-items:flex-start;flex-direction:column}.forward-actions{width:100%;justify-content:flex-end}.forward-grid{grid-template-columns:1fr}}
+
+/* Apple HIG: settings-style grouped panels for Telegram and forwarding. */
+#telegram-settings, .forwarding-panel { margin-block: 12px; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); box-shadow: 0 2px 12px rgba(0,0,0,.04); }
+#telegram-settings .panel-head, .forwarding-panel .panel-head { margin: 0; padding: 18px 20px; border-bottom: 1px solid var(--hair); background: var(--surface-2); }
+#telegram-settings label { display: grid; gap: 7px; margin: 0; padding: 14px 20px; border-bottom: 1px solid var(--hair); color: var(--text-2); font-size: .82rem; font-weight: 600; }
+#telegram-settings input { min-height: 42px; border: 1px solid var(--line-2); border-radius: 11px; background: var(--surface); color: var(--text); }
+#telegram-settings .manage-actions { padding: 14px 20px; }
+#telegram-settings .hint { padding: 0 20px 16px; }
+.forwarding-panel .manage-list { padding: 0; }
+.forwarding-panel .empty-state { padding: 52px 20px; color: var(--text-3); }
+.forward-row { padding: 16px 20px; border-bottom: 1px solid var(--hair); background: var(--surface); }
+.forward-row:hover { background: var(--surface-2); }
+.forward-route { gap: 14px; }
+.forward-route b { color: var(--text); font-size: .9rem; font-weight: 650; }
+.forward-actions .btn { min-height: 36px; padding: 7px 12px; border-radius: 10px; }
+.forward-modal { border: 1px solid var(--line); background: var(--surface); box-shadow: 0 20px 60px rgba(0,0,0,.22); }
+@media (max-width: 600px) {
+  #telegram-settings .panel-head, .forwarding-panel .panel-head { padding: 16px; }
+  #telegram-settings label, #telegram-settings .manage-actions { padding-inline: 16px; }
+  .forward-row { padding: 14px 16px; }
+  .forward-actions { justify-content: flex-start; }
+}
