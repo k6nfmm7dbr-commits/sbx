@@ -1019,6 +1019,8 @@ input::placeholder { color: var(--text-3); opacity: 1; }
 
 /* Apple HIG: settings-style grouped panels for Telegram and forwarding. */
 #telegram-settings, .forwarding-panel { margin-block: 12px; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); box-shadow: 0 2px 12px rgba(0,0,0,.04); }
+.forward-modal-mask { z-index: 100; padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)); overflow: auto; }
+.forward-modal { max-height: calc(100dvh - 40px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow: auto; }
 #telegram-settings .panel-head, .forwarding-panel .panel-head { margin: 0; padding: 18px 20px; border-bottom: 1px solid var(--hair); background: var(--surface-2); }
 #telegram-settings label { display: grid; gap: 7px; margin: 0; padding: 14px 20px; border-bottom: 1px solid var(--hair); color: var(--text-2); font-size: .82rem; font-weight: 600; }
 #telegram-settings input { min-height: 42px; border: 1px solid var(--line-2); border-radius: 11px; background: var(--surface); color: var(--text); }
