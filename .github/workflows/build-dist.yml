@@ -61,7 +61,7 @@ jobs:
           git checkout -B dist origin/dist
           rm -f sbx-core-linux-*
           cp dist-build/sbx-core-linux-* .
-          cp "$(git rev-parse main):sbx.sh" sbx.sh
+          git show "$GITHUB_SHA:sbx.sh" > sbx.sh
           chmod 755 sbx.sh sbx-core-linux-*
           sha256sum sbx-core-linux-* > SHA256SUMS
           sha256sum sbx.sh | awk '{print $1 "  sbx.sh"}' > sbx.sh.sha256
