@@ -157,6 +157,11 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, route string)
 		return
 	}
 
+	if strings.HasPrefix(route, "/api/port-forwards") {
+		s.handleForward(w, r)
+		return
+	}
+
 	switch route {
 	case "/api/logout":
 		if r.Method != http.MethodPost {
@@ -164,6 +169,9 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, route string)
 			return
 		}
 		s.handleLogout(w, r)
+
+	case "/api/port-forwards":
+		s.handleForward(w, r)
 
 	case "/api/summary":
 		s.serveCachedJSON(w, r, codeSummaryFailed, s.cacheKey("summary"), func() (any, error) {

@@ -1094,7 +1094,7 @@ document.getElementById('node-select').addEventListener('change', function (e) {
 
 /* ---------- 底部导航 ---------- */
 (function initNav() {
-  var valid = { home: 1, daily: 1, node: 1, manage: 1 }, positions = { home: 0, daily: 0, node: 0, manage: 0 };
+  var valid = { home: 1, daily: 1, node: 1, manage: 1, forwarding: 1 }, positions = { home: 0, daily: 0, node: 0, manage: 0, forwarding: 0 };
   var current = (location.hash || '#home').slice(1); if (!valid[current]) current = 'home';
   function show(name, push) {
     if (!valid[name]) name = 'home';
@@ -1104,7 +1104,7 @@ document.getElementById('node-select').addEventListener('change', function (e) {
     document.querySelectorAll('.tab[data-view]').forEach(function (b) { b.classList.toggle('on', b.dataset.view === name);
       if (b.dataset.view === name) b.setAttribute('aria-current', 'page');
       else b.removeAttribute('aria-current'); });
-    setText('screen-title', {home:'总览', daily:'每日流量', node:'节点详情', manage:'节点配置'}[name]);
+    setText('screen-title', {home:'总览', daily:'每日流量', node:'节点详情', manage:'节点配置', forwarding:'端口转发'}[name]);
     if (push && location.hash !== '#' + name) history.pushState(null, '', '#' + name);
     requestAnimationFrame(function () { window.scrollTo(0, positions[name] || 0); });
     if (name === 'home') {
@@ -1118,6 +1118,7 @@ document.getElementById('node-select').addEventListener('change', function (e) {
     if (name === 'manage') {
       loadManageNodes();
     }
+    if (name === 'forwarding') forwardLoad();
   }
   document.querySelectorAll('.tab[data-view]').forEach(function (b) {
     b.addEventListener('click', function () { show(b.dataset.view, true); });
@@ -1457,3 +1458,12 @@ bindNodeManageUI();
 
 AccessUI.bind();
 bindCalendar();
+
+/* ---------- 端口转发（模拟 API 契约，节点功能暂不触碰） ---------- */
+var forwarding = { rows: [] };
+function forwardLoad() { return api('/api/port-forwards', null, true).then(function (v) { forwarding.rows = v.rules || v.port_forwards || []; renderForwards(); }).catch(function (e) { document.getElementById('forward-list').innerHTML = '<p class="hint">加载失败：' + esc(e.message) + '</p>'; }); }
+function renderForwards() { var box=document.getElementById('forward-list'); if (!forwarding.rows.length) { box.innerHTML='<div class="empty-state">暂无转发规则<br><small>添加一条规则开始转发</small></div>'; return; } box.innerHTML=forwarding.rows.map(function(r){ var id=esc(r.id), on=r.enabled!==false; return '<article class="forward-row" data-forward-id="'+id+'"><div class="forward-route"><span class="protocol-badge '+(r.protocol==='udp'?'udp':'tcp')+'">'+esc(String(r.protocol||'tcp').toUpperCase())+'</span><div><b>'+esc(r.listen_host||'0.0.0.0')+':'+esc(r.listen_port)+'</b><span class="forward-arrow">→</span><b>'+esc(r.target_host)+':'+esc(r.target_port)+'</b></div></div><div class="forward-actions"><label class="switch-row compact"><span class="status-text">'+(on?'运行中':'已停用')+'</span><input class="sw-input forward-toggle" type="checkbox" '+(on?'checked':'')+' aria-label="启停规则"><span class="sw"></span></label><button class="btn ghost forward-edit" type="button">编辑</button><button class="btn ghost danger forward-delete" type="button">删除</button></div></article>'; }).join(''); }
+function forwardOpen(r) { document.getElementById('forward-id').value=r?r.id:''; ['protocol','listen-host','listen-port','target-host','target-port'].forEach(function(k){var e=document.getElementById('forward-'+k); if(e)e.value=r?(r[k.replace(/-([a-z])/g,function(_,c){return c.toUpperCase();})]||''):'';}); document.getElementById('forward-form-title').textContent=r?'编辑转发规则':'添加转发规则'; document.getElementById('forward-modal-mask').classList.add('show'); }
+function bindForwarding() { var form=document.getElementById('forward-form'); if(!form)return; document.getElementById('forward-create-open').onclick=function(){forwardOpen()}; document.getElementById('forward-cancel').onclick=function(){document.getElementById('forward-modal-mask').classList.remove('show')}; form.onsubmit=function(e){e.preventDefault();var id=document.getElementById('forward-id').value, body={protocol:document.getElementById('forward-protocol').value,listen_host:document.getElementById('forward-listen-host').value,listen_port:Number(document.getElementById('forward-listen-port').value),target_host:document.getElementById('forward-target-host').value,target_port:Number(document.getElementById('forward-target-port').value)}; fetch('/api/port-forwards'+(id?'/'+encodeURIComponent(id):''),{method:id?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(r){if(!r.ok)throw Error('保存失败');return r.json()}).then(function(){document.getElementById('forward-modal-mask').classList.remove('show');forwardLoad();toast('规则已保存')}).catch(function(x){toast(x.message)});}; document.getElementById('forward-list').onclick=function(e){var row=e.target.closest('[data-forward-id]');if(!row)return;var id=row.dataset.forwardId,r=forwarding.rows.find(function(x){return String(x.id)===id});if(e.target.closest('.forward-edit'))return forwardOpen(r);if(e.target.closest('.forward-delete')){if(!window.confirm('确定删除这条端口转发规则？'))return;fetch('/api/port-forwards/'+encodeURIComponent(id),{method:'DELETE'}).then(forwardLoad);return;}if(e.target.closest('.forward-toggle')){fetch('/api/port-forwards/'+encodeURIComponent(id)+'/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:e.target.checked})}).then(forwardLoad);}}; }
+
+bindForwarding();

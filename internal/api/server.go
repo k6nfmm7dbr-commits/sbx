@@ -14,6 +14,7 @@ import (
 
 	"github.com/k6nfmm7dbr-commits/sbx/internal/config"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/database"
+	"github.com/k6nfmm7dbr-commits/sbx/internal/forward"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/policy"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/traffic"
 )
@@ -70,6 +71,7 @@ type Server struct {
 	// 节点配置页面 mutation hooks 由 service.Serve 注入，测试可替换。
 	nodeRestart func(context.Context) error
 	nodeFwApply func(context.Context) error
+	forward     *forward.Store
 	ruleData    ruleDataState
 	mutationMu  sync.Mutex // 同进程保护 candidate/backup 区间；跨进程使用 SBX_LOCK
 }

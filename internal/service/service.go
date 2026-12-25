@@ -3,12 +3,14 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -18,6 +20,7 @@ import (
 	"github.com/k6nfmm7dbr-commits/sbx/internal/config"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/database"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/firewall"
+	"github.com/k6nfmm7dbr-commits/sbx/internal/forward"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/notify"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/policy"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/telegram"
@@ -94,6 +97,19 @@ func Serve() int {
 	addr := net.JoinHostPort(cfg.Listen, fmt.Sprint(cfg.Port))
 
 	apiServer, hs := api.New(cfg, db, collector, policySvc)
+	forwardStore, ferr := forward.New(db.DB, forward.NftApplyFunc(func(ctx context.Context, script string) error {
+		cmd := exec.CommandContext(ctx, "nft", "-f", "-")
+		cmd.Stdin = bytes.NewBufferString(script)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("nft apply: %w: %s", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}))
+	if ferr != nil {
+		slog.Error("转发规则数据库初始化失败", "err", ferr)
+		return 1
+	}
+	apiServer.SetForwardStore(forwardStore)
 	apiServer.SetNodeMutationHooks(restartSingBoxForNodeMutation, func(context.Context) error {
 		if Apply() != 0 {
 			return fmt.Errorf("计数规则重建失败")
