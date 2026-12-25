@@ -202,13 +202,13 @@ func (s *Server) serveRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 		s.handleGet(w, r, route)
 	case http.MethodPost:
-		if strings.HasPrefix(route, "/api/nodes") || route == "/api/logout" || route == "/api/rule-data" {
+		if strings.HasPrefix(route, "/api/nodes") || strings.HasPrefix(route, "/api/port-forwards") || route == "/api/logout" || route == "/api/rule-data" {
 			s.handleAPI(w, r, route)
 			return
 		}
 		s.handlePost(w, r, route)
 	case http.MethodDelete:
-		if strings.HasPrefix(route, "/api/nodes/") {
+		if strings.HasPrefix(route, "/api/nodes/") || strings.HasPrefix(route, "/api/port-forwards/") {
 			s.handleAPI(w, r, route)
 			return
 		}
