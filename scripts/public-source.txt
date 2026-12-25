@@ -1,3 +1,4 @@
+.github/workflows/build-dist.yml
 .gitignore
 LICENSE
 README.md
@@ -36,6 +37,7 @@ internal/api/domains_test.go
 internal/api/error_leak_test.go
 internal/api/errors.go
 internal/api/events.go
+internal/api/forward.go
 internal/api/handlers.go
 internal/api/login.go
 internal/api/login_throttle_test.go
@@ -64,9 +66,9 @@ internal/api/security_headers_test.go
 internal/api/server.go
 internal/api/sni.go
 internal/api/sni_test.go
+internal/api/stats_connections_test.go
 internal/api/telegram.go
 internal/api/telegram_test.go
-internal/api/stats_connections_test.go
 internal/clash/clash.go
 internal/clash/clash_test.go
 internal/config/config.go
@@ -99,6 +101,8 @@ internal/firewall/nft_read_test.go
 internal/firewall/rebuild_contract_test.go
 internal/firewall/rules.go
 internal/firewall/testdata/gen_nft.golden
+internal/forward/forward.go
+internal/forward/forward_test.go
 internal/fsx/fsx.go
 internal/fsx/fsx_test.go
 internal/fsx/lock.go
@@ -280,6 +284,7 @@ scripts/build-release.sh
 scripts/dist-manifest.txt
 scripts/gen-province-cidr.py
 scripts/gen-ruleset-catalog.py
+scripts/public-source.txt
 scripts/test_gen_province_cidr.py
 tests/access_ui_test.js
 tests/checksum_flow_test.sh
