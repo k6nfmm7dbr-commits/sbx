@@ -2411,7 +2411,7 @@ set_dist_pin() {
 fetch_dist_script() { # <private staging directory> [independent candidate anchor]
   local dir="$1" anchor="${2:-}" want count
   info "从官方 GitHub 分发提交 $DIST_SHA 拉取安装器..."
-  curl -q --globoff -fsS --proto =https -m 60 -o "$dir/sbx.sh" "$DIST_BASE/sbx.sh" || die "无法下载固定提交的安装器"
+  curl -q --globoff -fsS --retry 6 --retry-all-errors --retry-delay 3 --proto =https -m 60 -o "$dir/sbx.sh" "$DIST_BASE/sbx.sh" || die "无法下载固定提交的安装器"
   curl -q --globoff -fsS --proto =https -m 60 -o "$dir/sbx.sh.sha256" "$DIST_BASE/sbx.sh.sha256" || die "无法下载固定提交的脚本校验和"
   count=$(awk '$2=="sbx.sh" {c++} END {print c+0}' "$dir/sbx.sh.sha256")
   want=$(awk '$2=="sbx.sh" {print $1}' "$dir/sbx.sh.sha256")
