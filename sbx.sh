@@ -529,6 +529,25 @@ port_busy() {
   node_port_busy "$p"
 }
 
+
+upgrade_check_node_ports() {
+  local p line occupied=0 nodes
+  nodes=$(panel_get nodes_file 2>/dev/null || true)
+  [[ -n "$nodes" ]] || return 1
+  command -v ss >/dev/null 2>&1 || { warn "无法检查节点端口占用，拒绝升级"; return 1; }
+  [[ -f "$nodes" && ! -L "$nodes" ]] || return 0
+  while read -r p; do
+    [[ "$p" =~ ^[0-9]+$ ]] || continue
+    while IFS= read -r line; do
+      [[ -z "$line" ]] && continue
+      if [[ "$line" != *sing-box* ]]; then
+        warn "节点端口 $p 已被其他进程占用：${line##*users:}"
+        occupied=1
+      fi
+    done < <(ss -Hlnptu "sport = :$p" 2>/dev/null || true)
+  done < <(jq -r '.[].port // empty' "$nodes" 2>/dev/null || true)
+  (( occupied == 0 ))
+}
 pick_port() {
   local p rc
   for _ in $(seq 1 60); do
@@ -2532,7 +2551,7 @@ upgrade_health() {
     if [[ "$want_panel" == 1 ]]; then
       if ! svc_do status sbx-panel || ! body=$(curl -q --noproxy '*' -fsS --max-time 2 "$addr" 2>/dev/null); then
         valid=0
-      elif [[ "$endpoint" == readyz ]] && ! [[ "$body" =~ $ready_pattern ]]; then
+      elif [[ "$endpoint" == readyz ]] && ! [[ "$body" == *'"ready":true'* && "$body" == *'"policy_ok":true'* ]]; then
         valid=0
       fi
     elif svc_do status sbx-panel; then
@@ -3229,6 +3248,7 @@ apply_update() {
     return 0
   fi
   upgrade_preflight
+  upgrade_check_node_ports || die "节点端口存在外部进程占用；未停止现有服务，先释放冲突端口"
   # Preexisting candidates are evidence of a separate unfinished operation.
   ! upgrade_exists "${UPGRADE_PATHS[7]}" && ! upgrade_exists "$SB_CONF.candidate" \
     || die "存在未提交的节点候选文件，拒绝升级"
