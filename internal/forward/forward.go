@@ -12,14 +12,14 @@ import (
 )
 
 type Rule struct {
-	ID         int64
-	Name       string
-	Protocol   string
-	ListenIP   string
-	ListenPort int
-	TargetIP   string
-	TargetPort int
-	Enabled    bool
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	Protocol   string `json:"protocol"`
+	ListenIP   string `json:"listen_host"`
+	ListenPort int    `json:"listen_port"`
+	TargetIP   string `json:"target_host"`
+	TargetPort int    `json:"target_port"`
+	Enabled    bool   `json:"enabled"`
 }
 
 var (
