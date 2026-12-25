@@ -2522,7 +2522,7 @@ upgrade_health() {
     [[ "$listen" =~ ^[a-zA-Z0-9_.:%-]+$ ]] || return 1
     addr="http://$(host_for_uri "$listen"):$port/${endpoint}"
   fi
-  for ((sample=0; sample<20; sample++)); do
+  for ((sample=0; sample<60; sample++)); do
     valid=1
     if [[ "$want_sb" == 1 ]]; then
       svc_do status sing-box || valid=0
@@ -2549,7 +2549,7 @@ upgrade_health() {
     else
       good=0
     fi
-    sleep 0.5
+    sleep 1
   done
   return 1
 }
