@@ -1,0 +1,72 @@
+name: Build and publish dist
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goarch: amd64
+            name: amd64
+          - goarch: arm64
+            name: arm64
+          - goarch: arm
+            goarm: '7'
+            name: armv7
+          - goarch: arm
+            goarm: '6'
+            name: armv6
+          - goarch: '386'
+            name: '386'
+          - goarch: s390x
+            name: s390x
+          - goarch: riscv64
+            name: riscv64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+      - name: Build
+        env:
+          GOARCH: ${{ matrix.goarch }}
+          GOARM: ${{ matrix.goarm }}
+        run: |
+          mkdir -p out
+          CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" ${GOARM:+GOARM="$GOARM"} go build -trimpath -ldflags "-s -w" -o "out/sbx-core-linux-${{ matrix.name }}" ./cmd/sbx-core
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-${{ matrix.name }}
+          path: out/sbx-core-linux-${{ matrix.name }}
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: core-*
+          path: dist-build
+          merge-multiple: true
+      - name: Publish dist branch
+        run: |
+          set -eu
+          git fetch origin dist:refs/remotes/origin/dist
+          git checkout -B dist origin/dist
+          rm -f sbx-core-linux-*
+          cp dist-build/sbx-core-linux-* .
+          cp "$(git rev-parse main):sbx.sh" sbx.sh
+          chmod 755 sbx.sh sbx-core-linux-*
+          sha256sum sbx-core-linux-* > SHA256SUMS
+          sha256sum sbx.sh | awk '{print $1 "  sbx.sh"}' > sbx.sh.sha256
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add -A
+          git commit -m "dist: build from ${GITHUB_SHA::7}" || true
+          git push origin HEAD:dist
