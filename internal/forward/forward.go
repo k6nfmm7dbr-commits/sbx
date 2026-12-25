@@ -50,7 +50,7 @@ func New(db *sql.DB, apply Applier) (*Store, error) {
 }
 func Validate(r Rule) error {
 	r.Protocol = strings.ToLower(r.Protocol)
-	if r.Protocol != "tcp" && r.Protocol != "udp" {
+	if r.Protocol != "tcp" && r.Protocol != "udp" && r.Protocol != "tcp+udp" {
 		return fmt.Errorf("%w: protocol", ErrInvalid)
 	}
 	if r.ListenPort < 1 || r.ListenPort > 65535 || r.TargetPort < 1 || r.TargetPort > 65535 {
@@ -209,7 +209,13 @@ func RenderNFT(rs []Rule) string {
 		if net.ParseIP(r.TargetIP).To4() == nil {
 			b = &v6
 		}
-		b.WriteString(" " + r.Protocol + " dport " + strconv.Itoa(r.ListenPort) + " dnat to " + r.TargetIP + ":" + strconv.Itoa(r.TargetPort) + "\n")
+		protocols := []string{r.Protocol}
+		if r.Protocol == "tcp+udp" {
+			protocols = []string{"tcp", "udp"}
+		}
+		for _, protocol := range protocols {
+			b.WriteString(" " + protocol + " dport " + strconv.Itoa(r.ListenPort) + " dnat to " + r.TargetIP + ":" + strconv.Itoa(r.TargetPort) + "\n")
+		}
 	}
 	v4.WriteString(" }\n}\n")
 	v6.WriteString(" }\n}\n")
