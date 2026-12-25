@@ -157,6 +157,7 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, route string)
 		return
 	}
 
+	// Port forwarding is handled before legacy node routes for all CRUD methods.
 	if strings.HasPrefix(route, "/api/port-forwards") {
 		s.handleForward(w, r)
 		return
