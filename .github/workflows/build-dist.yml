@@ -39,7 +39,8 @@ jobs:
           GOARM: ${{ matrix.goarm }}
         run: |
           mkdir -p out
-          CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" ${GOARM:+GOARM="$GOARM"} go build -trimpath -ldflags "-s -w" -o "out/sbx-core-linux-${{ matrix.name }}" ./cmd/sbx-core
+          if [ -n "${GOARM:-}" ]; then export GOARM; fi
+          CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" go build -trimpath -ldflags "-s -w" -o "out/sbx-core-linux-${{ matrix.name }}" ./cmd/sbx-core
       - uses: actions/upload-artifact@v4
         with:
           name: core-${{ matrix.name }}
