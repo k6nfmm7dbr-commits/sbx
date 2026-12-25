@@ -143,7 +143,14 @@
       </div>
       <div id="node-manage-list" class="manage-list"></div>
     </div>
-  </section>
+    <div class="panel glass" id="telegram-settings">
+        <div class="panel-head"><h2>Telegram Bot</h2><small id="telegram-token-state">读取中…</small></div>
+        <label>Bot Token（留空表示不修改）<input id="telegram-token" type="password" autocomplete="new-password" placeholder="不会回显已保存 Token"></label>
+        <label>管理员 IDs（逗号分隔）<input id="telegram-admin-ids" inputmode="numeric" placeholder="例如 123456789,987654321"></label>
+        <div class="manage-actions"><button class="btn primary" id="telegram-save" type="button">保存</button><button class="btn ghost" id="telegram-test" type="button">测试连接</button></div>
+        <p class="hint" id="telegram-message"></p>
+      </div>
+
 
 </main>
 

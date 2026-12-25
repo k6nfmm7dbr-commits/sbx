@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/k6nfmm7dbr-commits/sbx/internal/config"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/geo"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/nodes"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/traffic"
@@ -45,9 +47,103 @@ func validDailyScope(scope string) bool {
 
 // handleAPI 处理 /api/* 路由（统一鉴权）。
 func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, route string) {
-	if !s.authorized(r) {
+	if route == "/api/telegram/config" {
+		if !s.authorized(r) {
+			s.sendJSON(w, r, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		if r.Method == http.MethodGet {
+			v, err := config.TelegramSettingsView()
+			if err != nil {
+				s.sendJSON(w, r, 500, map[string]string{"error": err.Error()})
+				return
+			}
+			s.sendJSON(w, r, 200, v)
+			return
+		}
+		if r.Method != http.MethodPut {
+			s.sendJSON(w, r, 405, map[string]string{"error": "method not allowed"})
+			return
+		}
+		var in struct {
+			Token      string  `json:"token"`
+			AllowedIDs []int64 `json:"allowed_ids"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
+			s.sendJSON(w, r, 400, map[string]string{"error": "invalid json"})
+			return
+		}
+		if err := config.SetTelegram(in.Token, in.AllowedIDs); err != nil {
+			s.sendJSON(w, r, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		if v, err := config.TelegramSettingsView(); err == nil {
+			s.cfg.TelegramAllowedIDs = map[int64]struct{}{}
+			for _, id := range v.AllowedIDs {
+				s.cfg.TelegramAllowedIDs[id] = struct{}{}
+			}
+			if in.Token != "" {
+				s.cfg.TelegramBotToken = in.Token
+			}
+		}
+		s.sendJSON(w, r, 200, map[string]any{"ok": true, "token_configured": strings.TrimSpace(in.Token) != ""})
+		return
+	}
+	if route == "/api/telegram/test" {
+		if !s.authorized(r) || r.Method != http.MethodPost {
+			s.sendJSON(w, r, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		if s.cfg.TelegramBotToken == "" {
+			s.sendJSON(w, r, http.StatusBadRequest, map[string]string{"error": "Token 未配置"})
+			return
+		}
+		resp, err := http.Get("https://api.telegram.org/bot" + s.cfg.TelegramBotToken + "/getMe")
+		if err != nil {
+			s.sendJSON(w, r, 502, map[string]string{"error": "Telegram 连接失败"})
+			return
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			s.sendJSON(w, r, 502, map[string]string{"error": "Telegram Token 无效或连接失败"})
+			return
+		}
+		s.sendJSON(w, r, 200, map[string]any{"ok": true})
+		return
+	}
+	if route == "/api/telegram/status" {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			s.sendJSON(w, r, http.StatusNotFound, map[string]string{"error": "not found"})
+			return
+		}
+		id, ok := s.telegramAuthorized(r)
+		if !ok {
+			s.sendJSON(w, r, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		resp := map[string]any{"telegram_user_id": id, "ready": false, "collector_ok": false}
+		if s.policy != nil {
+			resp["ready"] = s.policy.Ready()
+		}
+		if s.src != nil {
+			st := s.src.StatusLite()
+			resp["collector_ok"] = st.Error == "" && st.LastOK > 0
+			if st.LastOK > 0 {
+				resp["sample_age_s"] = time.Now().Unix() - st.LastOK
+			}
+		}
+		s.sendJSON(w, r, http.StatusOK, resp)
+		return
+	}
+	if !s.authorized(r) && !(r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		s.sendJSON(w, r, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
+	}
+	if !s.authorized(r) {
+		if _, ok := s.telegramAuthorized(r); !ok {
+			s.sendJSON(w, r, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
 	}
 
 	// Origin/Referer 校验只保护已鉴权 API 的状态变更方法；GET/HEAD 轮询、SSE 不受影响。

@@ -103,6 +103,11 @@ type Config struct {
 	// Notify 是流量推送配置。nil = 未配置（完全关闭，不启动任何 goroutine）。
 	// 与 secure_cookie / trusted_origin 同款：不在 defaultConf 里。
 	Notify *NotifyConfig
+
+	// Telegram 只读 Mini App 接入配置。BotToken 仅用于校验 initData，
+	// AllowedIDs 为空时拒绝所有 Telegram 用户。
+	TelegramBotToken   string
+	TelegramAllowedIDs map[int64]struct{}
 	// notifyErr 保存 notify 段的解析错误：normalize() 不能返回错误，
 	// 因此在这里暂存，由 Validate() 上抛，保证 LoadStrict 阶段 fail-closed。
 	notifyErr error
@@ -289,6 +294,8 @@ func (c *Config) normalize() {
 	}
 	// notify：解析失败不在这里中断（normalize 无返回值），错误暂存后由 Validate 上抛。
 	c.Notify, c.notifyErr = parseNotify(c.raw["notify"])
+	c.TelegramBotToken = strings.TrimSpace(rawStringMap(c.raw["telegram"], "bot_token"))
+	c.TelegramAllowedIDs = parseTelegramIDs(rawMapValue(c.raw["telegram"], "allowed_ids"))
 }
 
 // CanonicalOrigin 把绝对 URL（Origin / Referer / trusted_origin 的取值）规范化为
@@ -502,3 +509,37 @@ func EnsureToken() (string, error) {
 
 // Raw 暴露合并后的原始映射（仅供导出/调试使用）。
 func (c *Config) Raw() map[string]any { return c.raw }
+
+func rawMapValue(v any, key string) any {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil
+	}
+	return m[key]
+}
+func rawStringMap(v any, key string) string {
+	x, _ := rawMapValue(v, key).(string)
+	return x
+}
+func parseTelegramIDs(v any) map[int64]struct{} {
+	out := make(map[int64]struct{})
+	items, ok := v.([]any)
+	if !ok {
+		return out
+	}
+	for _, item := range items {
+		var s string
+		switch x := item.(type) {
+		case json.Number:
+			s = x.String()
+		case string:
+			s = strings.TrimSpace(x)
+		case float64:
+			s = strconv.FormatInt(int64(x), 10)
+		}
+		if id, err := strconv.ParseInt(s, 10, 64); err == nil && id > 0 {
+			out[id] = struct{}{}
+		}
+	}
+	return out
+}

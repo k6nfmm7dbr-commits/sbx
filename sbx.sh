@@ -825,7 +825,7 @@ install_sbx_core() (
   # Only binary bytes can be mirrored. The official immutable manifest
   # authenticates those bytes, even if a custom mirror serves a rolling URL.
   local base="${SBX_RAW_BASE:-$DIST_BASE}"
-  curl -q --globoff -fsS --proto =https -m 60 -o "$tmp/SHA256SUMS" "$DIST_BASE/SHA256SUMS" \
+  curl -q --globoff -fsS --retry 6 --retry-all-errors --retry-delay 3 --proto =https -m 60 -o "$tmp/SHA256SUMS" "$DIST_BASE/SHA256SUMS" \
     || die "从固定官方提交下载 SHA256SUMS 失败"
   if [[ -x "$CORE_BIN" ]] && verify_core_checksum "$CORE_BIN" "$tmp/SHA256SUMS" "$name" 2>/dev/null \
      && [[ "$(core_version_of "$CORE_BIN")" == "$APP_VERSION" ]]; then
@@ -2411,8 +2411,8 @@ set_dist_pin() {
 fetch_dist_script() { # <private staging directory> [independent candidate anchor]
   local dir="$1" anchor="${2:-}" want count
   info "从官方 GitHub 分发提交 $DIST_SHA 拉取安装器..."
-  curl -q --globoff -fsS --retry 6 --retry-all-errors --retry-delay 3 --proto =https -m 60 -o "$dir/sbx.sh" "$DIST_BASE/sbx.sh" || die "无法下载固定提交的安装器"
-  curl -q --globoff -fsS --proto =https -m 60 -o "$dir/sbx.sh.sha256" "$DIST_BASE/sbx.sh.sha256" || die "无法下载固定提交的脚本校验和"
+  curl -q --globoff -fsS --retry 4 --retry-all-errors --retry-delay 2 --proto =https -m 60 -o "$dir/sbx.sh" "$DIST_BASE/sbx.sh" || die "无法下载固定提交的安装器"
+  curl -q --globoff -fsS --retry 4 --retry-all-errors --retry-delay 2 --proto =https -m 60 -o "$dir/sbx.sh.sha256" "$DIST_BASE/sbx.sh.sha256" || die "无法下载固定提交的脚本校验和"
   count=$(awk '$2=="sbx.sh" {c++} END {print c+0}' "$dir/sbx.sh.sha256")
   want=$(awk '$2=="sbx.sh" {print $1}' "$dir/sbx.sh.sha256")
   if [[ "$count" != 1 ]] || ! verify_remote_script "$dir/sbx.sh" "$want" "官方 sbx.sh.sha256"; then

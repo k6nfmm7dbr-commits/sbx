@@ -282,6 +282,20 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, route string)
 	case "/app.js":
 		s.serveAsset(w, r, "app.js", "application/javascript; charset=utf-8")
 
+	case "/tma":
+		data, err := assetBytes("tma.html")
+		if err != nil {
+			s.sendText(w, r, http.StatusInternalServerError, "web assets missing")
+			return
+		}
+		s.send(w, r, http.StatusOK, "text/html; charset=utf-8", data)
+
+	case "/tma.js":
+		s.serveAsset(w, r, "tma.js", "application/javascript; charset=utf-8")
+
+	case "/tma.css":
+		s.serveAsset(w, r, "tma.css", "text/css; charset=utf-8")
+
 	case "/access.js":
 		s.serveAsset(w, r, "access.js", "application/javascript; charset=utf-8")
 

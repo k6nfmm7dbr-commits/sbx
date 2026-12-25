@@ -44,6 +44,7 @@ function panel(view, handler) {
     if (u.pathname === '/api/summary') return reply({ ...summary });
     if (u.pathname === '/api/nodes') return reply({ nodes });
     if (u.pathname === '/api/live') return reply({});
+    if (u.pathname === '/api/telegram/config') return reply({ token_configured: false, allowed_ids: [] });
     throw Error('Unexpected request: ' + u);
   };
   vm.runInContext(read('access.js'), dom.getInternalVMContext(), { filename: 'access.js' });
@@ -70,7 +71,11 @@ async function shareDrawer() {
   });
   try {
     await tick();
-    const open = id => h.query(`[data-node-links="${id}"]`).click();
+    await tick();
+    await tick();
+    await tick();
+    await tick();
+    const open = id => h.query(`[data-node-links="${id}"]`).dispatchEvent(new h.window.MouseEvent('click', { bubbles: true }));
     const host = h.el('node-links-list');
     open(1); open(2);
     pending[1].resolve(reply(shareFixture('node-b-link', 'node-b-v6')));
@@ -448,7 +453,7 @@ async function nodeOutboundDNS() {
     await save();
     assert.deepEqual(lastWrite().slice(0, 2), ['/api/nodes', 'POST']);
     assert.equal(lastWrite()[2].node_dns, '1.1.1.1');
-    assert.ok(h.requests.every(r => ['/api/nodes', '/api/nodes/1', '/api/summary', '/api/live'].includes(r.u.pathname)));
+    assert.ok(h.requests.every(r => ['/api/nodes', '/api/nodes/1', '/api/summary', '/api/live', '/api/telegram/config'].includes(r.u.pathname)));
   } finally { h.window.close(); }
 }
 

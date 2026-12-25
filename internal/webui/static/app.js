@@ -311,7 +311,6 @@ function renderTable(hostId, rows) {
       '<td><b>' + fmtBytes(r.rx + r.tx) + '</b></td></tr>';
   });
   html += '</tbody></table></div>';
-  host.innerHTML = html;
 }
 function drawDaily() { if (cache.daily) renderTable('daily-table', cache.daily); }
 
@@ -598,6 +597,9 @@ function renderManageNodes() {
   if (host._sig !== signature) {
     host._sig = signature;
     host.innerHTML = warning + cards;
+    host.querySelectorAll('[data-node-links]').forEach(function (btn) {
+      btn.addEventListener('click', function () { showNodeLinks(btn.getAttribute('data-node-links')); });
+    });
   }
   updateBatchDeleteButton();
 }
@@ -993,8 +995,7 @@ function bindNodeManageUI() {
     if (nodeLinksSession) closeDrawer('node-links-drawer');
   });
   document.getElementById('node-manage-list').addEventListener('click', function (e) {
-    var el = e.target.closest('[data-node-links]'); if (el) { showNodeLinks(el.getAttribute('data-node-links')); return; }
-    el = e.target.closest('[data-node-access]'); if (el) { AccessUI.open(el.getAttribute('data-node-access'), el); return; }
+    var el = e.target.closest('[data-node-access]'); if (el) { AccessUI.open(el.getAttribute('data-node-access'), el); return; }
     el = e.target.closest('[data-node-edit]'); if (el) { openNodeEditor(el.getAttribute('data-node-edit')); return; }
     el = e.target.closest('[data-node-delete]'); if (el) deleteNodeConfig(el.getAttribute('data-node-delete'));
   });
@@ -1449,6 +1450,10 @@ document.getElementById('pol-ip-enable').addEventListener('change', function (e)
 document.getElementById('pol-rate-enable').addEventListener('change', function (e) {
   document.getElementById('pol-rate-box').classList.toggle('hidden', !e.target.checked);
 });
+function loadTelegramSettings() { fetch('/api/telegram/config').then(function(r){return r.json()}).then(function(v){ document.getElementById('telegram-token-state').textContent=v.token_configured?'Token 已配置（不回显）':'未配置'; document.getElementById('telegram-admin-ids').value=(v.allowed_ids||[]).join(','); }).catch(function(e){document.getElementById('telegram-message').textContent=e.message}); }
+function bindTelegramSettings() { var save=document.getElementById('telegram-save'), test=document.getElementById('telegram-test'); if (!save || !test) return; loadTelegramSettings(); save.addEventListener('click',function(){ var ids=document.getElementById('telegram-admin-ids').value.split(',').map(function(x){return Number(x.trim())}).filter(function(x){return Number.isSafeInteger(x)&&x>0}); fetch('/api/telegram/config',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:document.getElementById('telegram-token').value,allowed_ids:ids})}).then(function(r){return r.json().then(function(v){if(!r.ok)throw Error(v.error||'保存失败');return v})}).then(function(){document.getElementById('telegram-token').value='';document.getElementById('telegram-message').textContent='已保存（Token 不回显）';loadTelegramSettings()}).catch(function(e){document.getElementById('telegram-message').textContent=e.message}); }); document.getElementById('telegram-test').addEventListener('click',function(){ fetch('/api/telegram/test',{method:'POST'}).then(function(r){return r.json().then(function(v){if(!r.ok)throw Error(v.error||'测试失败');return v})}).then(function(){document.getElementById('telegram-message').textContent='连接成功'}).catch(function(e){document.getElementById('telegram-message').textContent=e.message}); }); }
+bindTelegramSettings();
 bindNodeManageUI();
+
 AccessUI.bind();
 bindCalendar();

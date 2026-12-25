@@ -20,6 +20,7 @@ import (
 	"github.com/k6nfmm7dbr-commits/sbx/internal/firewall"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/notify"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/policy"
+	"github.com/k6nfmm7dbr-commits/sbx/internal/telegram"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/traffic"
 )
 
@@ -134,6 +135,16 @@ func Serve() int {
 		notifyCancel = cancel
 		go notifier.Run(nctx)
 		notifierDone = notifier.Done()
+	}
+
+	// Telegram 机器人仅在配置 bot_token 时启动；只读命令复用既有统计构建器，绝不推送。
+	bot := telegram.New(telegram.Config{Token: cfg.TelegramBotToken, AllowedIDs: cfg.TelegramAllowedIDs}, telegramProvider{cfg: cfg, db: db.DB, src: collector})
+	var botCtx context.Context
+	var botCancel context.CancelFunc
+	if bot != nil {
+		botCtx, botCancel = context.WithCancel(context.Background())
+		bot.Start(botCtx)
+		defer func() { botCancel(); bot.Wait() }()
 	}
 	defer notifyCancel()
 
