@@ -53,7 +53,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: core-*
-          path: dist-build
+          path: /tmp/dist-build
           merge-multiple: true
       - name: Publish dist branch
         run: |
@@ -61,7 +61,7 @@ jobs:
           git fetch origin dist:refs/remotes/origin/dist
           git checkout -B dist origin/dist
           rm -f sbx-core-linux-*
-          cp dist-build/sbx-core-linux-* .
+          cp /tmp/dist-build/sbx-core-linux-* .
           git show "$GITHUB_SHA:sbx.sh" > sbx.sh
           chmod 755 sbx.sh sbx-core-linux-*
           sha256sum sbx-core-linux-* > SHA256SUMS
