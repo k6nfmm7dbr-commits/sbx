@@ -32,6 +32,7 @@ export SBX_CONF="$PANEL_CONF"
 SB_VERSION_PIN="${SBX_SB_VERSION:-}"     # 留空=发布基线；显式指定=要求该发行版本
 GH_PROXY="${SBX_GH_PROXY:-}"             # 例: https://ghfast.top/
 # The official artifact repository is public; the source repository is private.
+# shellcheck disable=SC2034
 DIST_PROTOCOL="sbx-release-v1"
 DIST_REPO="k6nfmm7dbr-commits/sbx"
 OFFICIAL_RAW_REPO="https://raw.githubusercontent.com/$DIST_REPO"
