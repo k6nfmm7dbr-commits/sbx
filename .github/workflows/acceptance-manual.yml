@@ -1,0 +1,52 @@
+name: Manual system acceptance
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'main commit or tag to test'
+        required: false
+        default: 'main'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.pack.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with: {go-version-file: go.mod}
+      - id: pack
+        run: |
+          bash scripts/build-release.sh dist
+          install -m755 sbx.sh dist/
+          (cd dist && sha256sum sbx.sh > sbx.sh.sha256)
+          bash scripts/artifact_check.sh dist
+          digest=$(bash scripts/verify-dist.sh dist)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: acceptance-${{ github.run_id }}
+          path: dist/
+          retention-days: 1
+  acceptance:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix: {init: [systemd, openrc]}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {ref: ${{ inputs.ref }}, persist-credentials: false}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: acceptance-${{ github.run_id }}, path: dist}
+      - run: |
+          bash scripts/verify-dist.sh dist "${{ needs.build.outputs.digest }}"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils xorriso
+          bash scripts/release-vm/run.sh "${{ matrix.init }}" dist "${{ inputs.ref }}"
