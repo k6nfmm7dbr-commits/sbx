@@ -3059,6 +3059,10 @@ upgrade_cleanup() (
   done
   upgrade_flush "$UPGRADE_DISCARD" && rm -f -- "$UPGRADE_DISCARD/phase" &&
     rmdir -- "$UPGRADE_DISCARD" && upgrade_flush "$APP_DIR"
+  # Some init/service failure paths leave the published journal mountpoint
+  # empty after the discard tombstone is removed. Remove only that verified
+  # empty directory; never recursively delete an unvalidated transaction.
+  [[ ! -d "$UPGRADE_DIR" ]] || rmdir -- "$UPGRADE_DIR"
 )
 
 upgrade_restore_path() {
