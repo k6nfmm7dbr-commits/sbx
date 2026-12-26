@@ -411,10 +411,11 @@ func (s *Service) activeTCPConn(nodeID string) int {
 
 // IPEntry 是单个客户端 IP 的展示快照。
 type IPEntry struct {
-	IP      string `json:"ip"`
-	TCP     int    `json:"tcp"`
-	UDP     int    `json:"udp"`
-	Granted bool   `json:"granted"`
+	IP       string `json:"ip"`
+	Province string `json:"province"`
+	TCP      int    `json:"tcp"`
+	UDP      int    `json:"udp"`
+	Granted  bool   `json:"granted"`
 }
 
 // NodeIPSnapshot 是单个节点的在线 IP 快照（供 /api/nodes/:id/ip-state 与 SSE）。
@@ -445,7 +446,7 @@ func buildNodeSnapshots(nodeID string, st *NodeIPState) (NodeIPSnapshot, []strin
 			continue
 		}
 		snap.Granted++
-		e := IPEntry{IP: ip, Granted: true}
+		e := IPEntry{IP: ip, Province: geo.LookupProvince(ip), Granted: true}
 		if o, ok := st.Observed[ip]; ok {
 			e.TCP = o.TCPSessions
 			e.UDP = o.UDPSessions
@@ -463,7 +464,7 @@ func buildNodeSnapshots(nodeID string, st *NodeIPState) (NodeIPSnapshot, []strin
 		}
 	}
 	for ip := range st.Rejected {
-		e := IPEntry{IP: ip, Granted: false}
+		e := IPEntry{IP: ip, Province: geo.LookupProvince(ip), Granted: false}
 		if o, ok := st.Observed[ip]; ok {
 			e.TCP = o.TCPSessions
 			e.UDP = o.UDPSessions

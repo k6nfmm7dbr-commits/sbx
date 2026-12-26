@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/forward"
+	"github.com/k6nfmm7dbr-commits/sbx/internal/geo"
+	"github.com/k6nfmm7dbr-commits/sbx/internal/nodes"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +34,24 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 	}
 	p := strings.TrimPrefix(r.URL.Path, "/api/port-forwards")
 	p = strings.Trim(p, "/")
+	if r.Method == "GET" && (p == "history" || strings.HasSuffix(p, "/history")) {
+		var id int64
+		if p != "history" {
+			v, e := strconv.ParseInt(strings.TrimSuffix(p, "/history"), 10, 64)
+			if e != nil || v <= 0 {
+				s.forwardError(w, r, forward.ErrInvalid)
+				return
+			}
+			id = v
+		}
+		days, err := s.forward.History(r.Context(), id)
+		if err != nil {
+			s.forwardError(w, r, err)
+			return
+		}
+		s.sendJSON(w, r, 200, map[string]any{"days": days})
+		return
+	}
 	if p == "" {
 		switch r.Method {
 		case http.MethodGet:
@@ -39,7 +60,19 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 				s.sendJSON(w, r, 500, map[string]string{"error": "list failed"})
 				return
 			}
-			s.sendJSON(w, r, 200, map[string]any{"rules": rows, "applied": s.forward.Ready()})
+			if r.URL.Query().Get("view") == "selector" {
+				s.sendJSON(w, r, 200, map[string]any{"rules": rows})
+				return
+			}
+			stats, exhausted := s.forward.Summary()
+			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			defer cancel()
+			online, err := forward.ReadOnline(ctx, rows)
+			if err != nil {
+				online = nil
+			}
+			state := nodes.LoadState(nodes.NewStore().StatePath())
+			s.sendJSON(w, r, 200, map[string]any{"rules": rows, "stats": stats, "online": online, "exhausted": exhausted, "provinces": geo.Names(), "applied": s.forward.Ready(), "public_ipv4": forwardIP(state["host"], false), "public_ipv6": forwardIP(state["host6"], true)})
 		case http.MethodPost:
 			var x forward.Rule
 			if json.NewDecoder(r.Body).Decode(&x) != nil {
@@ -62,6 +95,14 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 	id, e := strconv.ParseInt(parts[0], 10, 64)
 	if e != nil {
 		s.sendJSON(w, r, 400, map[string]string{"error": "invalid id"})
+		return
+	}
+	if len(parts) == 2 && parts[1] == "reset" && r.Method == http.MethodPost {
+		if e = s.forward.Reset(r.Context(), id); e != nil {
+			s.forwardError(w, r, e)
+			return
+		}
+		s.sendJSON(w, r, 200, map[string]bool{"ok": true})
 		return
 	}
 	if len(parts) == 2 && parts[1] == "toggle" && r.Method == http.MethodPost {
@@ -120,4 +161,15 @@ func (s *Server) forwardError(w http.ResponseWriter, r *http.Request, e error) {
 		return
 	}
 	s.sendJSON(w, r, code, map[string]string{"error": e.Error()})
+}
+
+// Display hints only: never change the DNAT binding or resolve third-party hosts.
+func forwardIP(value any, v6 bool) string {
+	raw, _ := value.(string)
+	ip, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(raw), "[]"))
+	ip = ip.Unmap()
+	if err != nil || ip.Zone() != "" || ip.Is6() != v6 || !ip.IsGlobalUnicast() || ip.IsPrivate() || netip.MustParsePrefix("100.64.0.0/10").Contains(ip) {
+		return ""
+	}
+	return ip.String()
 }

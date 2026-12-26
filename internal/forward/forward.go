@@ -4,6 +4,7 @@ package forward
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -14,14 +15,15 @@ import (
 )
 
 type Rule struct {
-	ID         int64  `json:"id"`
-	Name       string `json:"name"`
-	Protocol   string `json:"protocol"`
-	ListenIP   string `json:"listen_host"`
-	ListenPort int    `json:"listen_port"`
-	TargetIP   string `json:"target_host"`
-	TargetPort int    `json:"target_port"`
-	Enabled    bool   `json:"enabled"`
+	Policy     *Policy `json:"policy"`
+	ID         int64   `json:"id"`
+	Name       string  `json:"name"`
+	Protocol   string  `json:"protocol"`
+	ListenIP   string  `json:"listen_host"`
+	ListenPort int     `json:"listen_port"`
+	TargetIP   string  `json:"target_host"`
+	TargetPort int     `json:"target_port"`
+	Enabled    bool    `json:"enabled"`
 }
 
 var (
@@ -38,6 +40,11 @@ type NftApplyFunc func(context.Context, string) error
 func (f NftApplyFunc) Apply(ctx context.Context, rules []Rule) error { return f(ctx, RenderNFT(rules)) }
 
 type Store struct {
+	meter       *Meter
+	lastStats   map[int64]Stats
+	active      bool
+	samplingOK  bool
+	alerts      map[int64]bool
 	mu          sync.Mutex
 	unavailable atomic.Bool
 	Guard       func([]Rule) error
@@ -51,7 +58,19 @@ func New(db *sql.DB, apply Applier) (*Store, error) {
 	}
 	s := &Store{db: db, apply: apply}
 	_, e := db.Exec(`CREATE TABLE IF NOT EXISTS sbx_forward (id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL DEFAULT '',protocol TEXT NOT NULL,listen_ip TEXT NOT NULL,listen_port INTEGER NOT NULL,target_ip TEXT NOT NULL,target_port INTEGER NOT NULL,enabled INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL DEFAULT (unixepoch()),updated_at INTEGER NOT NULL DEFAULT (unixepoch()))`)
-	return s, e
+	if e != nil {
+		return nil, e
+	}
+	var exists bool
+	if e = db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('sbx_forward') WHERE name='policy')`).Scan(&exists); e != nil {
+		return nil, e
+	}
+	if !exists {
+		if _, e = db.Exec(`ALTER TABLE sbx_forward ADD COLUMN policy TEXT NOT NULL DEFAULT '{}'`); e != nil {
+			return nil, e
+		}
+	}
+	return s, nil
 }
 func Validate(r Rule) error {
 	r.Protocol = strings.ToLower(r.Protocol)
@@ -78,7 +97,7 @@ type reader interface {
 
 func (s *Store) List(ctx context.Context) ([]Rule, error) { return list(ctx, s.db) }
 func list(ctx context.Context, q reader) ([]Rule, error) {
-	rows, e := q.QueryContext(ctx, `SELECT id,name,protocol,listen_ip,listen_port,target_ip,target_port,enabled FROM sbx_forward ORDER BY id`)
+	rows, e := q.QueryContext(ctx, `SELECT id,name,protocol,listen_ip,listen_port,target_ip,target_port,enabled,policy FROM sbx_forward ORDER BY id`)
 	if e != nil {
 		return nil, e
 	}
@@ -87,10 +106,19 @@ func list(ctx context.Context, q reader) ([]Rule, error) {
 	for rows.Next() {
 		var r Rule
 		var en int
-		if e = rows.Scan(&r.ID, &r.Name, &r.Protocol, &r.ListenIP, &r.ListenPort, &r.TargetIP, &r.TargetPort, &en); e != nil {
+		var raw string
+		if e = rows.Scan(&r.ID, &r.Name, &r.Protocol, &r.ListenIP, &r.ListenPort, &r.TargetIP, &r.TargetPort, &en, &raw); e != nil {
 			return nil, e
 		}
 		r.Enabled = en != 0
+		if json.Unmarshal([]byte(raw), &r.Policy) != nil || r.Policy == nil {
+			return nil, ErrInvalid
+		}
+		p, e := policyFor(r)
+		if e != nil {
+			return nil, e
+		}
+		r.Policy = &p
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -127,13 +155,27 @@ func (s *Store) applyRules(ctx context.Context, rs []Rule) error {
 	}
 	c, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	return s.apply.Apply(c, rs)
+	err := s.apply.Apply(c, rs)
+	if err == nil {
+		s.active = false
+		s.alerts = map[int64]bool{}
+		for _, r := range rs {
+			if r.Enabled {
+				s.active = true
+			}
+		}
+	}
+	return err
 }
 func (s *Store) Ready() bool { return !s.unavailable.Load() }
 func (s *Store) Restore(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rs, e := s.List(ctx)
+	if e == nil && s.meter != nil {
+		s.lastStats, e = s.meter.Stats(ctx)
+		s.samplingOK = e == nil
+	}
 	if e == nil {
 		e = s.applyRules(ctx, rs)
 	}
@@ -143,6 +185,11 @@ func (s *Store) Restore(ctx context.Context) error {
 func (s *Store) change(ctx context.Context, query string, args ...any) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.active && s.meter != nil {
+		if e := s.capture(ctx); e != nil {
+			s.samplingOK = false
+		}
+	}
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
 		return 0, e
@@ -185,7 +232,7 @@ func (s *Store) Create(ctx context.Context, r Rule) (Rule, error) {
 		return Rule{}, e
 	}
 	r.Protocol = strings.ToLower(r.Protocol)
-	id, e := s.change(ctx, `INSERT INTO sbx_forward(name,protocol,listen_ip,listen_port,target_ip,target_port,enabled) VALUES(?,?,?,?,?,?,?)`, r.Name, r.Protocol, r.ListenIP, r.ListenPort, r.TargetIP, r.TargetPort, r.Enabled)
+	id, e := s.change(ctx, `INSERT INTO sbx_forward(name,protocol,listen_ip,listen_port,target_ip,target_port,enabled,policy) VALUES(?,?,?,?,?,?,?,?)`, r.Name, r.Protocol, r.ListenIP, r.ListenPort, r.TargetIP, r.TargetPort, r.Enabled, encode(r.Policy))
 	r.ID = id
 	return r, e
 }
@@ -194,7 +241,11 @@ func (s *Store) Update(ctx context.Context, r Rule) (Rule, error) {
 		return r, e
 	}
 	r.Protocol = strings.ToLower(r.Protocol)
-	_, e := s.change(ctx, `UPDATE sbx_forward SET name=?,protocol=?,listen_ip=?,listen_port=?,target_ip=?,target_port=?,updated_at=unixepoch() WHERE id=?`, r.Name, r.Protocol, r.ListenIP, r.ListenPort, r.TargetIP, r.TargetPort, r.ID)
+	var payload any
+	if r.Policy != nil {
+		payload = encode(r.Policy)
+	}
+	_, e := s.change(ctx, `UPDATE sbx_forward SET name=?,protocol=?,listen_ip=?,listen_port=?,target_ip=?,target_port=?,policy=COALESCE(?,policy),updated_at=unixepoch() WHERE id=?`, r.Name, r.Protocol, r.ListenIP, r.ListenPort, r.TargetIP, r.TargetPort, payload, r.ID)
 	return r, e
 }
 func (s *Store) Delete(ctx context.Context, id int64) error {
@@ -237,5 +288,5 @@ func RenderNFT(rs []Rule) string {
 			fmt.Fprintf(&b, "table %s %s {\n chain prerouting { type nat hook prerouting priority dstnat; policy accept;\n%s }\n chain postrouting { type nat hook postrouting priority srcnat; policy accept;\n%s }\n}\n", family, name, pre.String(), post.String())
 		}
 	}
-	return b.String()
+	return b.String() + renderFilters(rs)
 }

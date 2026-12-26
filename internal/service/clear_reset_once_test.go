@@ -111,6 +111,8 @@ func TestClearScopes(t *testing.T) {
 			want := map[string]bool{"sbx_traffic": true}
 			if uninstall {
 				clearFunc = ClearUninstall
+				want["sbx_gate"] = true
+				want["sbx_meter"] = true
 				want["sbx_forward"] = true
 				want["sbx_forward6"] = true
 				want["sbx_policy"] = true

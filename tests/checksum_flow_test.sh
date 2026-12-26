@@ -74,7 +74,7 @@ ck "篡改产物 → 被检出" 1 $TAMPER
 
 # 7. 在线升级脚本校验 helper：哈希缺失/不匹配 fail-closed，匹配才成功
 SCRIPT="$TMPD/remote-sbx.sh"
-printf '#!/usr/bin/env bash\nAPP_VERSION="3.0.32"\n' > "$SCRIPT"
+printf '#!/usr/bin/env bash\nAPP_VERSION="3.0.33"\n' > "$SCRIPT"
 SCRIPT_HASH=$(sha256_of "$SCRIPT")
 verify_remote_script "$SCRIPT" "" "测试空锚" 2>/dev/null; ck "脚本哈希为空 → 失败" 1 $?
 verify_remote_script "$SCRIPT" "$(printf 'b%.0s' {1..64})" "测试错误锚" 2>/dev/null; ck "脚本哈希不匹配 → 失败" 1 $?

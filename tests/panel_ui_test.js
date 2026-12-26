@@ -244,6 +244,15 @@ async function shareDownload() {
   } finally { h.window.close(); }
 }
 
+async function dailyTable() {
+  const h = panel('daily', u => u.pathname === '/api/daily' ? reply({days:[{day:'2026-11-20',rx:3,tx:4}]}) : undefined);
+  try {
+    await tick();
+    assert.equal(h.query('#daily-table tbody td').textContent, '2026-11-20');
+    assert.equal(h.query('#daily-table tbody b').textContent, '7 B');
+  } finally { h.window.close(); }
+}
+
 async function statisticalDay() {
   let daily = [{ day: '2026-11-19', rx: 1, tx: 2 }, { day: '2026-11-20', rx: 3, tx: 4 }];
   const h = panel('node', u => {
@@ -646,7 +655,7 @@ async function slowPolling() {
 }
 
 (async () => {
-  for (const test of [forwardSave, homePolling, slowPolling, shareDrawer, shareDownload, statisticalDay, policyNumbers, nodeOutboundDNS, staleNodeEditorSave, onlineIPDrawer, connectionCountStatus]) {
+  for (const test of [forwardSave, forwardAdvanced, forwardTrend, homePolling, slowPolling, shareDrawer, shareDownload, dailyTable, statisticalDay, policyNumbers, nodeOutboundDNS, staleNodeEditorSave, onlineIPDrawer, connectionCountStatus]) {
     await test();
     console.log('✓ ' + test.name);
   }
@@ -667,5 +676,40 @@ async function forwardSave(){
     assert.match(h.query('#forward-form [role=alert]').textContent,/HTTP 400/);
     fail=false;submit();await tick();assert.equal(data.protocol,'tcp+udp');assert.equal(data.listen_port,20001);
     h.query('.forward-edit').click();assert.equal(h.el('forward-target-host').value,'198.18.0.6');
+  }finally{h.window.close();}
+}
+
+async function forwardAdvanced(){
+  const base='/api/port-forwards',pair={up:2,down:3};
+  const policy={mode:'allowlist',cidrs:['192.0.2.0/24'],provinces:['北京'],max_ips:2,up_mbps:3,down_mbps:4};
+  const rule={id:7,name:'测试<标签>',protocol:'tcp',listen_host:'0.0.0.0',target_host:'192.0.2.3',listen_port:8080,target_port:80,policy};
+  const h=panel('forwarding',(u,o)=>{
+    if(u.pathname===base)return reply({rules:[rule],public_ipv4:'203.0.113.22',provinces:['北京','上海'],stats:{7:{today:pair,yesterday:pair,month:pair,total:pair,rate_up:10,rate_down:20}},online:{7:[{ip:'192.0.2.5',tcp:2,udp:3,province:'北京'}]}});
+    if(u.pathname.startsWith(base))return reply({});
+  });
+  try{
+    await tick();const text=h.query('.forward-row').textContent;
+    for(const s of ['测试<标签>','203.0.113.22','10 B/s','20 B/s','昨日5 B','192.0.2.5','连接 · 5'])assert.ok(text.includes(s),s);
+    h.query('.forward-edit').click();h.query('#forward-form [type=submit]').click();await tick();
+    assert.deepEqual(JSON.parse(h.byPath(base+'/7')[0].opts.body).policy,policy);
+    for(const action of ['reset','delete']){
+      h.query('.forward-'+action).click();assert.ok(h.el('typed-confirm-ok').disabled);
+      const input=h.el('typed-confirm-input');input.value=action==='reset'?'重置流量':'删除规则';input.dispatchEvent(new h.window.Event('input'));
+      h.el('typed-confirm-ok').click();await tick();
+    }
+    assert.equal(h.byPath(base+'/7/reset')[0].opts.method,'POST');assert.equal(h.byPath(base+'/7')[1].opts.method,'DELETE');
+  }finally{h.window.close();}
+}
+async function forwardTrend(){
+  const h=panel('daily',u=>{
+    if(u.pathname==='/api/daily')return reply({days:[]});
+    if(u.pathname==='/api/port-forwards')return reply({rules:[{id:7,name:'测试'}]});
+    if(u.pathname.endsWith('/history'))return reply({days:[{day:'2026-11-19',up:10,down:u.pathname.includes('/7/')?1:2}]});
+  });
+  try{
+    await tick();const sel=h.el('daily-source');
+    for(const [key,sum] of [['all','12 B'],['7','11 B'],['','暂无数据']]){
+      sel.value=key;sel.onchange();await tick();assert.ok(h.el('daily-table').textContent.includes(sum));
+    }
   }finally{h.window.close();}
 }

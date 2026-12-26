@@ -75,16 +75,20 @@ type Rate struct {
 func QDaily(db *sql.DB, days int, scope string) ([]DailyRow, error) {
 	var rows *sql.Rows
 	var err error
+	query := "SELECT day,rx,tx,rx_pkts,tx_pkts FROM daily"
+	args := []any{}
 	if scope != "" {
-		rows, err = db.Query(
-			"SELECT day,rx,tx,rx_pkts,tx_pkts FROM daily WHERE scope=? ORDER BY day DESC LIMIT ?",
-			scope, days)
+		query += " WHERE scope=?"
+		args = append(args, scope)
 	} else {
-		rows, err = db.Query(
-			"SELECT day, SUM(rx) rx, SUM(tx) tx, SUM(rx_pkts) rx_pkts, SUM(tx_pkts) tx_pkts "+
-				"FROM daily WHERE scope LIKE 'node:%' GROUP BY day ORDER BY day DESC LIMIT ?",
-			days)
+		query += " WHERE scope LIKE 'node:%' GROUP BY day"
 	}
+	query += " ORDER BY day DESC"
+	if days > 0 {
+		query += " LIMIT ?"
+		args = append(args, days)
+	}
+	rows, err = db.Query(query, args...)
 	return scanDaily(rows, err)
 }
 

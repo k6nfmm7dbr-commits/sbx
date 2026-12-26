@@ -237,3 +237,34 @@ func sameProvinceFile(a, b syscall.Stat_t) bool {
 	return a.Dev == b.Dev && a.Ino == b.Ino && a.Size == b.Size && a.Mode == b.Mode &&
 		a.Uid == b.Uid && a.Mtim == b.Mtim && a.Ctim == b.Ctim
 }
+
+// The embedded geo dataset only covers IPv4. Unknown addresses stay blank.
+var onlinePrefixes = sync.OnceValue(func() map[netip.Prefix]string {
+	prefixes := make(map[netip.Prefix]string)
+	for _, name := range Names() {
+		cidrs, err := CIDRs([]string{name})
+		if err != nil {
+			continue
+		}
+		for _, text := range cidrs {
+			if p, err := netip.ParsePrefix(text); err == nil {
+				prefixes[p] = name
+			}
+		}
+	}
+	return prefixes
+})
+
+func LookupProvince(address string) string {
+	ip, _ := netip.ParseAddr(address)
+	ip = ip.Unmap()
+	if ip.Is4() {
+		prefixes := onlinePrefixes()
+		for bits := 32; bits >= 0; bits-- {
+			if name := prefixes[netip.PrefixFrom(ip, bits).Masked()]; name != "" {
+				return name
+			}
+		}
+	}
+	return ""
+}

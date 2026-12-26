@@ -7,6 +7,7 @@ cmd/sbx-core/main_test.go
 docs/THIRD_PARTY_NOTICES.md
 docs/access-control.md
 docs/build.md
+docs/forwarding.md
 docs/guide.md
 docs/images/access.png
 docs/images/mobile-dark.png
@@ -104,6 +105,13 @@ internal/firewall/testdata/gen_nft.golden
 internal/forward/forward.go
 internal/forward/forward_test.go
 internal/forward/guard.go
+internal/forward/meter.go
+internal/forward/meter_test.go
+internal/forward/online.go
+internal/forward/online_test.go
+internal/forward/policy.go
+internal/forward/policy_test.go
+internal/forward/sampler.go
 internal/fsx/fsx.go
 internal/fsx/fsx_test.go
 internal/fsx/lock.go

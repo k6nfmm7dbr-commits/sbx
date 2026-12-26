@@ -39,6 +39,7 @@
         <span>实时速率</span>
       </div>
       <div id="hero-rate" class="hero-rate">—</div>
+      <div class="speed-share" aria-hidden="true"><span></span></div>
       <div class="hero-pair">
         <div class="pair up">
           <i aria-hidden="true">
@@ -105,7 +106,7 @@
   <!-- ===== 每日趋势 ===== -->
   <section class="view" id="view-daily">
     <div class="panel glass">
-      <div class="panel-head"><span class="hint">最近 180 天</span></div>
+      <div class="panel-head"><select id="daily-source" aria-label="流量来源"><option value="">节点汇总</option><option value="all">转发汇总</option></select><span class="hint">全部历史</span></div>
       <div id="daily-table"></div>
     </div>
   </section>
@@ -114,10 +115,10 @@
   <section class="view" id="view-node">
     <div class="panel glass">
       <div class="panel-head">
-        <label for="node-select">选择节点</label>
-        <select id="node-select" aria-label="选择节点"></select>
+        <label for="node-select">节点或转发规则</label>
+        <select id="node-select" aria-label="节点或转发规则"></select>
       </div>
-      <!-- 日期用日历选：节点有 180 天记录，平铺成表格既长又看不出哪天有流量 -->
+      <!-- 日期用日历选：节点有全部历史记录，平铺成表格既长又看不出哪天有流量 -->
       <div id="node-cal" class="cal"></div>
       <div id="node-day-summary" class="day-summary"></div>
     </div>
@@ -126,12 +127,13 @@
         <h2 id="node-domains-title">访问域名</h2>
         <small id="node-domains-meta">—</small>
       </div>
-      <div id="node-domains-table"></div>
+      <small id="domain-source"></small><div id="node-domains-table"></div>
     </div>
   </section>
 
   <!-- ===== 节点配置（新增 / 查看分享 / 修改 / 删除） ===== -->
   <section class="view" id="view-manage">
+    <button type="button" id="bot-entry" aria-haspopup="dialog" aria-controls="bot-dialog"><span>Telegram Bot</span><small id="telegram-token-state">读取中…</small><span aria-hidden="true">›</span></button>
     <div class="panel glass manage-panel">
       <div class="panel-head manage-head">
         <div class="manage-actions">
@@ -143,25 +145,19 @@
       </div>
       <div id="node-manage-list" class="manage-list"></div>
     </div>
-    <div class="panel glass" id="telegram-settings">
-        <div class="panel-head"><h2>Telegram Bot</h2><small id="telegram-token-state">读取中…</small></div>
-        <label>Bot Token（留空表示不修改）<input id="telegram-token" type="password" autocomplete="new-password" placeholder="不会回显已保存 Token"></label>
-        <label>管理员 IDs（逗号分隔）<input id="telegram-admin-ids" inputmode="numeric" placeholder="例如 123456789,987654321"></label>
-        <div class="manage-actions"><button class="btn primary" id="telegram-save" type="button">保存</button><button class="btn ghost" id="telegram-test" type="button">测试连接</button></div>
-        <p class="hint" id="telegram-message"></p>
-      </div>
   </section>
 
 
   <!-- ===== 端口转发 ===== -->
   <section class="view" id="view-forwarding">
     <div class="panel glass forwarding-panel">
-      <div class="panel-head"><div><h2>端口转发</h2><small class="hint">管理节点上的 TCP / UDP 转发规则</small></div><button class="btn primary" id="forward-create-open" type="button">添加规则</button></div>
+      <div class="panel-head"><div><h2>转发规则</h2></div><button class="btn primary" id="forward-create-open" type="button">＋ 添加规则</button></div>
       <div id="forward-list" class="manage-list" aria-live="polite"><p class="hint">正在加载…</p></div>
     </div>
   </section>
 
 
+</main>
 <nav class="dock glass dock-tabs" aria-label="面板导航">
   <button class="tab on" data-view="home">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9 21v-6h6v6"/></svg>
@@ -181,8 +177,6 @@
   </button>
   <button class="tab" data-view="forwarding"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="2" fill="currentColor"/><circle cx="16" cy="17" r="2" fill="currentColor"/></svg><span>转发</span></button>
 </nav>
-
-</div>
 
 <!-- ===== 策略抽屉 ===== -->
 <div class="drawer-mask" id="drawer-mask"></div>
@@ -438,7 +432,45 @@
   </div>
 </div>
 
-<div class="forward-modal-mask" id="forward-modal-mask"><form class="forward-modal glass" id="forward-form"><h3 id="forward-form-title">添加转发规则</h3><input type="hidden" id="forward-id"><label>协议<select id="forward-protocol"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="tcp+udp">TCP + UDP</option></select></label><div class="forward-grid"><label>监听端口<input id="forward-listen-port" required type="number" min="1" max="65535" placeholder="8080"></label><label>目标地址<input id="forward-target-host" required placeholder="10.0.0.2"></label><label>目标端口<input id="forward-target-port" required type="number" min="1" max="65535" placeholder="80"></label></div><div class="typed-confirm-actions"><button type="button" class="btn ghost" id="forward-cancel">取消</button><button class="btn primary" type="submit">保存</button></div></form></div>
+<dialog id="bot-dialog" aria-labelledby="bot-title">
+  <div id="telegram-settings">
+    <div class="panel-head"><h2 id="bot-title">Telegram Bot</h2><button id="bot-close" type="button">完成</button></div>
+        <label>Bot Token<input id="telegram-token" type="password" autocomplete="new-password" placeholder="留空保留原令牌"></label>
+        <label>管理员 ID<input id="telegram-admin-ids" autocomplete="off" placeholder="多个 ID 用英文逗号分隔"></label>
+        <div class="manage-actions"><button class="btn primary" id="telegram-save" type="button">保存</button><button class="btn ghost" id="telegram-test" type="button">测试连接</button></div>
+        <p class="hint" role="status" id="telegram-message"></p>
+  </div>
+</dialog>
+<div class="forward-modal-mask" id="forward-modal-mask">
+  <form class="forward-modal glass" id="forward-form" role="dialog" aria-modal="true" aria-labelledby="forward-form-title">
+    <h3 id="forward-form-title">添加转发规则</h3>
+    <input type="hidden" id="forward-id">
+    <label>规则名称<input id="forward-name" maxlength="64" placeholder="选填，默认显示监听端口"></label>
+    <div class="forward-grid">
+      <label>协议<select id="forward-protocol"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="tcp+udp">TCP + UDP</option></select></label>
+      <label>监听端口<input id="forward-listen-port" required type="number" inputmode="numeric" min="1" max="65535" placeholder="1–65535"></label>
+      <label>目标地址<input type="text" id="forward-target-host" required autocapitalize="off" spellcheck="false" placeholder="IPv4 或 IPv6"></label>
+      <label>目标端口<input id="forward-target-port" required type="number" inputmode="numeric" min="1" max="65535" placeholder="1–65535"></label>
+    </div>
+    <details><summary>访问控制</summary>
+      <div class="forward-grid">
+        <label>来源 IP<select id="forward-mode"><option value="all">不限制</option><option value="allowlist">仅允许名单</option><option value="denylist">禁止名单</option></select></label>
+        <label>在线 IP 上限<input id="forward-max" max="65535" type="number" min="0" inputmode="numeric" placeholder="不限"></label>
+      </div>
+      <label>IP 或 CIDR<textarea id="forward-cidrs" rows="2" placeholder="多个地址用逗号或换行分隔" spellcheck="false"></textarea></label>
+      <details class="forward-province-fold"><summary>省份限制 <small>全国 35 个省级地区，留空不限</small></summary>
+        <div id="forward-province-actions"><button type="button" class="btn ghost" id="forward-province-all">全选全国</button><button type="button" class="btn ghost" id="forward-province-none">清空</button></div><div id="forward-provinces"></div>
+      </details>
+    </details>
+    <details><summary>限速</summary>
+      <div class="forward-grid">
+        <label>上行 (Mbps)<input id="forward-up" type="number" min="0" max="100000" inputmode="numeric" placeholder="不限"></label>
+        <label>下行 (Mbps)<input id="forward-down" type="number" min="0" max="100000" inputmode="numeric" placeholder="不限"></label>
+      </div>
+    </details>
+    <div class="typed-confirm-actions"><button type="button" class="btn ghost" id="forward-cancel">取消</button><button class="btn primary" type="submit">保存</button></div>
+  </form>
+</div>
 
 <div id="toast" role="status"></div>
 

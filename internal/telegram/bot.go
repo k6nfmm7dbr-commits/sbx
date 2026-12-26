@@ -42,6 +42,33 @@ func (b *Bot) Start(ctx context.Context) {
 	}
 	b.wg.Add(1)
 	go b.poll(ctx)
+	if provider, ok := b.p.(interface {
+		ForwardAlerts(context.Context) []string
+	}); ok {
+		b.wg.Add(1)
+		go func() {
+			defer b.wg.Done()
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					for _, text := range provider.ForwardAlerts(ctx) {
+						for id := range b.cfg.AllowedIDs {
+							if ctx.Err() != nil {
+								return
+							}
+							if id > 0 {
+								_, _ = b.call(ctx, "sendMessage", url.Values{"chat_id": {strconv.FormatInt(id, 10)}, "text": {text}})
+							}
+						}
+					}
+				}
+			}
+		}()
+	}
 }
 func (b *Bot) Wait() {
 	if b != nil {
@@ -134,8 +161,8 @@ func (b *Bot) poll(ctx context.Context) {
 			out := ""
 			switch cmd {
 			case "/start", "/help":
-				out = "只读机器人\n/status 状态\n/nodes 节点\n/traffic 流量\n/help 帮助"
-			case "/status", "/nodes", "/traffic":
+				out = "只读机器人\n/status 状态\n/nodes 节点\n/traffic 流量\n/forward 转发统计\n/help 帮助"
+			case "/status", "/nodes", "/traffic", "/forward":
 				out, err = b.p.Command(ctx, strings.TrimPrefix(cmd, "/"))
 				if err != nil {
 					out = "暂时无法读取状态"

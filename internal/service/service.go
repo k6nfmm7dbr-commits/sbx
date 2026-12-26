@@ -118,6 +118,10 @@ func Serve() int {
 		slog.Error("转发规则数据库初始化失败", "err", ferr)
 		return 1
 	}
+	if err := forwardStore.ConfigureMeter(traffic.Location(cfg.TZ)); err != nil {
+		slog.Error("转发计量初始化失败", "err", err)
+		return 1
+	}
 	apiServer.SetForwardStore(forwardStore)
 	apiServer.SetNodeMutationHooks(restartSingBoxForNodeMutation, func(context.Context) error {
 		if Apply() != 0 {
@@ -140,6 +144,8 @@ func Serve() int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	meterDone := make(chan struct{})
+	go func() { defer close(meterDone); forwardStore.RunMeter(ctx) }()
 
 	collCtx, collCancel := context.WithCancel(context.Background())
 	defer collCancel()
@@ -159,7 +165,7 @@ func Serve() int {
 		notifierDone = notifier.Done()
 	}
 
-	// Telegram 机器人仅在配置 bot_token 时启动；只读命令复用既有统计构建器，绝不推送。
+	// Telegram 机器人仅在配置 bot_token 时启动；只读查询；配额提醒须按规则开启。
 	var botMu sync.Mutex
 	var botCancel context.CancelFunc
 	var bot *telegram.Bot
@@ -174,7 +180,7 @@ func Serve() int {
 		if ctx.Err() != nil || len(ids) == 0 {
 			return
 		}
-		bot = telegram.New(telegram.Config{Token: token, AllowedIDs: ids}, telegramProvider{cfg: cfg, db: db.DB, src: collector})
+		bot = telegram.New(telegram.Config{Token: token, AllowedIDs: ids}, telegramProvider{forward: forwardStore, cfg: cfg, db: db.DB, src: collector})
 		if bot != nil {
 			var botCtx context.Context
 			botCtx, botCancel = context.WithCancel(ctx)
@@ -214,6 +220,7 @@ func Serve() int {
 		exitCode = 1
 	}
 	reload("", nil)
+	<-meterDone
 	if notifierDone != nil {
 		notifyCancel()
 		select {

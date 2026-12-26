@@ -5,19 +5,47 @@ import (
 	"database/sql"
 	"fmt"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/config"
+	"github.com/k6nfmm7dbr-commits/sbx/internal/forward"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/traffic"
 	"strings"
 )
 
+func (p telegramProvider) ForwardAlerts(ctx context.Context) []string {
+	if p.forward == nil {
+		return nil
+	}
+	return p.forward.Notifications(ctx)
+}
+
 type telegramProvider struct {
-	cfg *config.Config
-	db  *sql.DB
-	src traffic.LiveSource
+	forward *forward.Store
+	cfg     *config.Config
+	db      *sql.DB
+	src     traffic.LiveSource
 }
 
 func (p telegramProvider) Command(ctx context.Context, cmd string) (string, error) {
 	_ = ctx
 	switch cmd {
+	case "forward":
+		rs, e := p.forward.List(ctx)
+		if e != nil {
+			return "", e
+		}
+		stats, over := p.forward.Summary()
+		if stats == nil {
+			return "转发统计暂不可用", nil
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "转发共 %d 条", len(rs))
+		for _, r := range rs {
+			v := stats[r.ID]
+			fmt.Fprintf(&b, "\n%s :%d · 今日 %s · 累计 %s", r.Name, r.ListenPort, traffic.Human(v.Today.Up+v.Today.Down), traffic.Human(v.Total.Up+v.Total.Down))
+			if over[r.ID] {
+				b.WriteString(" · 已达配额")
+			}
+		}
+		return b.String(), nil
 	case "status":
 		st := p.src.StatusLite()
 		return fmt.Sprintf("采集器: %s\n最近采样: %d", map[bool]string{true: "正常", false: "异常"}[st.Error == ""], st.LastOK), nil

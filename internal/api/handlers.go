@@ -229,11 +229,11 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, route string)
 			}
 			days = n
 		}
-		if days < 1 {
-			days = 1
+		if days < 0 {
+			days = 0 // 0 表示不限制历史天数
 		}
-		if days > 365 {
-			days = 365
+		if days > 0 && days > 365 {
+			days = 0
 		}
 		scope := qsGet(r, "scope")
 		if !validDailyScope(scope) {

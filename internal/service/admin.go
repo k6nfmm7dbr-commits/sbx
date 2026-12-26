@@ -265,7 +265,7 @@ func clearTables(ctx context.Context, uninstall bool, run func(context.Context, 
 				return fmt.Errorf("%s: %s", f[1], strings.TrimSpace(detail))
 			}
 		}
-		tables = append(tables, policy.PolicyTable, policy.AccessGuardTable)
+		tables = append(tables, policy.PolicyTable, policy.AccessGuardTable, "sbx_meter", "sbx_gate")
 	}
 	for _, table := range tables {
 		rc, _, detail := run(ctx, "nft", "delete", "table", "inet", table)
