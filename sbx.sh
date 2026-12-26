@@ -2468,8 +2468,8 @@ fetch_dist_script() { # <private staging directory> [independent candidate ancho
     info "从 GitHub Release $DIST_TAG 拉取安装器..."
     script_url="$DIST_ASSET_BASE/sbx.sh"; sums_url="$DIST_ASSET_BASE/sbx.sh.sha256"
   fi
-  curl -q --globoff -fsS --retry 4 --retry-all-errors --retry-delay 2 --proto =https -m 60 -o "$dir/sbx.sh" "$script_url" || die "无法下载 Release 安装器"
-  curl -q --globoff -fsS --retry 4 --retry-all-errors --retry-delay 2 --proto =https -m 60 -o "$dir/sbx.sh.sha256" "$sums_url" || die "无法下载安装器校验和"
+  curl -q --globoff -L -fsS --retry 4 --retry-all-errors --retry-delay 2 --proto =https -m 60 -o "$dir/sbx.sh" "$script_url" || die "无法下载 Release 安装器"
+  curl -q --globoff -L -fsS --retry 4 --retry-all-errors --retry-delay 2 --proto =https -m 60 -o "$dir/sbx.sh.sha256" "$sums_url" || die "无法下载安装器校验和"
   count=$(awk '$2=="sbx.sh" {c++} END {print c+0}' "$dir/sbx.sh.sha256")
   want=$(awk '$2=="sbx.sh" {print $1}' "$dir/sbx.sh.sha256")
   if [[ "$count" != 1 ]] || ! verify_remote_script "$dir/sbx.sh" "$want" "Release sbx.sh.sha256"; then die "分发脚本校验失败，未改动现有安装"; fi
