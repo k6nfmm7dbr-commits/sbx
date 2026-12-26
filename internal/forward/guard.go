@@ -40,9 +40,29 @@ func CheckDatabase(ctx context.Context, db *sql.DB, data []byte) error {
 	if !exists {
 		return nil
 	}
-	rs, err := list(ctx, db)
-	if err != nil || len(rs) == 0 {
+	// Only listen_port/enabled matter here. Selecting the full rule (list) would
+	// require the policy column that forward.New adds lazily, and node CLI
+	// commit calls this guard before any Store exists on old databases.
+	rows, err := db.QueryContext(ctx, `SELECT listen_port,enabled FROM sbx_forward ORDER BY id`)
+	if err != nil {
 		return err
+	}
+	defer rows.Close()
+	var rs []Rule
+	for rows.Next() {
+		var r Rule
+		var enabled int
+		if err = rows.Scan(&r.ListenPort, &enabled); err != nil {
+			return err
+		}
+		r.Enabled = enabled != 0
+		rs = append(rs, r)
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	if len(rs) == 0 {
+		return nil
 	}
 	ns, err := nodes.ValidateToolNodes(data)
 	if err != nil {
