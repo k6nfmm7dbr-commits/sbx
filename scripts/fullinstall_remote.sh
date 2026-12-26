@@ -60,7 +60,14 @@ check() {
   cmp -s "$dir/sbx.sh" /etc/sbx/sbx.sh
   cmp -s "$dir/sbx-core-linux-amd64" "$core"
   [[ $(sing-box version | awk 'NR==1 {print $3}') == 1.14.9 ]]
-  [[ ! -e /etc/sbx/.upgrade-transaction ]]
+  if [[ -e /etc/sbx/.upgrade-transaction ]]; then
+    echo 'GATE: upgrade transaction remains' >&2
+    find /etc/sbx/.upgrade-transaction -maxdepth 2 -printf '%y %m %p\n' | sort >&2 || true
+    if [[ -f /etc/sbx/.upgrade-transaction/phase ]]; then
+      sed -n '1p' /etc/sbx/.upgrade-transaction/phase >&2 || true
+    fi
+    return 1
+  fi
   for ((i=0;i<60;i++)); do
     if curl -qfs --max-time 2 "$panel/readyz" | jq -e '.ready and .policy_ok and .collector_ok' >/dev/null; then
       streak=$((streak+1))
