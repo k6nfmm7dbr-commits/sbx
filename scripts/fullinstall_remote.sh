@@ -53,7 +53,10 @@ fresh() {
   if grep -Fq "$(jq -r .token "$conf")" "$work/install"; then exit 1; fi
 }
 update() {
-  SBX_DIST_SHA="$candidate" SBX_UPDATE_SHA256="$(hash "$candidate")" sbx --update "$@" >"$work/update" 2>&1
+  if ! SBX_DIST_SHA="$candidate" SBX_UPDATE_SHA256="$(hash "$candidate")" sbx --update "$@" >"$work/update" 2>&1; then
+    sed 's/^/GATE: update| /' "$work/update" >&2 || true
+    return 1
+  fi
 }
 check() {
   local dir=web/$repo/$1 service streak=0 i
