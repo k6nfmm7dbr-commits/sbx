@@ -259,7 +259,7 @@ log '候选脚本不匹配显式哈希'; restored
 ! rg -q 'service .* stop' "$tmp/calls"
 reset
 MOCK_FAIL=lookup run fail
-log '无法解析官方 dist 提交'; restored
+log '无法解析官方 Release tag'; restored
 ! rg -q 'curl .*raw.githubusercontent.com' "$tmp/calls"
 reset
 printf '\ncorrupt\n' >> "$tmp/dist/sbx.sh"

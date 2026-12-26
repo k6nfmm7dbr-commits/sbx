@@ -32,11 +32,13 @@ export SBX_CONF="$PANEL_CONF"
 SB_VERSION_PIN="${SBX_SB_VERSION:-}"     # 留空=发布基线；显式指定=要求该发行版本
 GH_PROXY="${SBX_GH_PROXY:-}"             # 例: https://ghfast.top/
 # The official artifact repository is public; the source repository is private.
-DIST_PROTOCOL="sbx-dist-v1"
+DIST_PROTOCOL="sbx-release-v1"
 DIST_REPO="k6nfmm7dbr-commits/sbx"
 OFFICIAL_RAW_REPO="https://raw.githubusercontent.com/$DIST_REPO"
 DIST_SHA=""
+DIST_TAG=""
 DIST_BASE=""
+DIST_ASSET_BASE=""
 UNIT_DIR="$ROOT/etc/systemd/system"
 INIT_DIR="$ROOT/etc/init.d"
 CONNTRACK_SYSCTL_CONF="$ROOT/etc/sysctl.d/99-sbx-conntrack.conf"
@@ -860,8 +862,8 @@ install_sbx_core() (
   # dist 是 rolling latest：先取固定提交的 SHA256SUMS；内容及版本一致才跳过下载。
   # Only binary bytes can be mirrored. The official immutable manifest
   # authenticates those bytes, even if a custom mirror serves a rolling URL.
-  local base="${SBX_RAW_BASE:-$DIST_BASE}"
-  curl -q --globoff -fsS --retry 6 --retry-all-errors --retry-delay 3 --proto =https -m 60 -o "$tmp/SHA256SUMS" "$DIST_BASE/SHA256SUMS" \
+  local base="${SBX_RAW_BASE:-${DIST_ASSET_BASE:-$DIST_BASE}}"
+  curl -q --globoff -fsS --retry 6 --retry-all-errors --retry-delay 3 --proto =https -m 60 -o "$tmp/SHA256SUMS" "${DIST_ASSET_BASE:-$DIST_BASE}/SHA256SUMS" \
     || die "从固定官方提交下载 SHA256SUMS 失败"
   if [[ -x "$CORE_BIN" ]] && verify_core_checksum "$CORE_BIN" "$tmp/SHA256SUMS" "$name" 2>/dev/null \
      && [[ "$(core_version_of "$CORE_BIN")" == "$APP_VERSION" ]]; then
@@ -881,7 +883,7 @@ install_sbx_core() (
   if [[ "$cand_ver" != "$APP_VERSION" ]]; then
     die "sbx-core 版本不匹配，已拒绝安装（现有安装未被改动）
   期望: $APP_VERSION    实际: ${cand_ver:-无法解析}
-  提示: dist 分支产物可能尚未同步，请稍后重试或反馈维护者"
+  提示: Release 资产可能尚未发布，请稍后重试或反馈维护者"
   fi
 
   # 备份只属于本次安装，禁止回滚至上次遗留的 .bak。
@@ -2425,46 +2427,50 @@ install_self() {
 # Official release discovery happens exactly once per operation. Never fall back
 # to a rolling download, even when the ref lookup is unavailable.
 resolve_dist_sha() {
-  local rev="${SBX_DIST_SHA:-}" refs
-  if [[ -z "$rev" ]] && command -v git >/dev/null 2>&1; then
-    refs=$(GIT_TERMINAL_PROMPT=0 timeout -k 3 15 git ls-remote "https://github.com/$DIST_REPO.git" refs/heads/dist 2>/dev/null) || refs=""
-    rev=$(awk '$2=="refs/heads/dist" {print $1}' <<< "$refs")
+  # Release tags are immutable coordinates; default to the installer version.
+  # A 40-hex SBX_DIST_SHA remains accepted once for legacy dist installations.
+  if [[ "${SBX_DIST_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then printf '%s\n' "$SBX_DIST_SHA"; return 0; fi
+  # Probe the immutable Release API. Only if it is unavailable do we accept
+  # one legacy dist lookup, preserving upgrades from pre-Release installations.
+  if curl -q --globoff -fsS --proto =https -m 15 "https://api.github.com/repos/$DIST_REPO/releases/tags/v$APP_VERSION" >/dev/null 2>&1; then
+    printf 'v%s\n' "$APP_VERSION"; return 0
   fi
-  if [[ -z "$rev" ]]; then
-    refs=$(curl -q --globoff -fsS --proto =https -m 15 "https://api.github.com/repos/$DIST_REPO/git/ref/heads/dist") || return 1
-    rev=$(sed -nE 's/.*"sha"[[:space:]]*:[[:space:]]*"([0-9a-f]{40})".*/\1/p' <<< "$refs")
+  if command -v git >/dev/null 2>&1; then
+    local legacy
+    legacy=$(GIT_TERMINAL_PROMPT=0 timeout -k 3 15 git ls-remote "https://github.com/$DIST_REPO.git" refs/heads/dist 2>/dev/null | awk '$2=="refs/heads/dist" {print $1}')
+    [[ "$legacy" =~ ^[0-9a-f]{40}$ ]] && printf '%s\n' "$legacy" && return 0
   fi
-  [[ "$rev" =~ ^[0-9a-f]{40}$ ]] || return 1
-  printf '%s\n' "$rev"
+  return 1
 }
-
 set_dist_pin() {
-  [[ "$1" =~ ^[0-9a-f]{40}$ ]] || die "分发提交必须为 40 位小写 Git SHA"
-  DIST_SHA="$1"
-  DIST_BASE="$OFFICIAL_RAW_REPO/$DIST_SHA"
+  local pin="$1"
+  if [[ "$pin" =~ ^[0-9a-f]{40}$ ]]; then
+    DIST_SHA="$pin"; DIST_TAG=""; DIST_BASE="$OFFICIAL_RAW_REPO/$pin"; DIST_ASSET_BASE=""
+  else
+    [[ "$pin" =~ ^v?[0-9]+(\.[0-9]+)+$ ]] || die "发布 tag 无效"
+    DIST_TAG="${pin#v}"; DIST_TAG="v$DIST_TAG"; DIST_SHA=""; DIST_BASE=""
+    DIST_ASSET_BASE="https://github.com/$DIST_REPO/releases/download/$DIST_TAG"
+  fi
 }
-
 fetch_dist_script() { # <private staging directory> [independent candidate anchor]
-  local dir="$1" anchor="${2:-}" want count
-  info "从官方 GitHub 分发提交 $DIST_SHA 拉取安装器..."
-  curl -q --globoff -fsS --retry 4 --retry-all-errors --retry-delay 2 --proto =https -m 60 -o "$dir/sbx.sh" "$DIST_BASE/sbx.sh" || die "无法下载固定提交的安装器"
-  curl -q --globoff -fsS --retry 4 --retry-all-errors --retry-delay 2 --proto =https -m 60 -o "$dir/sbx.sh.sha256" "$DIST_BASE/sbx.sh.sha256" || die "无法下载固定提交的脚本校验和"
+  local dir="$1" anchor="${2:-}" want count script_url sums_url
+  if [[ -n "$DIST_SHA" ]]; then
+    info "兼容旧 dist 分支安装器（仅本次）..."
+    script_url="$DIST_BASE/sbx.sh"; sums_url="$DIST_BASE/sbx.sh.sha256"
+  else
+    info "从 GitHub Release $DIST_TAG 拉取安装器..."
+    script_url="$DIST_ASSET_BASE/sbx.sh"; sums_url="$DIST_ASSET_BASE/sbx.sh.sha256"
+  fi
+  curl -q --globoff -fsS --retry 4 --retry-all-errors --retry-delay 2 --proto =https -m 60 -o "$dir/sbx.sh" "$script_url" || die "无法下载 Release 安装器"
+  curl -q --globoff -fsS --retry 4 --retry-all-errors --retry-delay 2 --proto =https -m 60 -o "$dir/sbx.sh.sha256" "$sums_url" || die "无法下载安装器校验和"
   count=$(awk '$2=="sbx.sh" {c++} END {print c+0}' "$dir/sbx.sh.sha256")
   want=$(awk '$2=="sbx.sh" {print $1}' "$dir/sbx.sh.sha256")
-  if [[ "$count" != 1 ]] || ! verify_remote_script "$dir/sbx.sh" "$want" "官方 sbx.sh.sha256"; then
-    die "分发脚本校验失败，未改动现有安装"
-  fi
-  if [[ -n "$anchor" ]]; then
-    verify_remote_script "$dir/sbx.sh" "$anchor" "候选脚本显式哈希" || die "候选脚本不匹配显式哈希，未改动现有安装"
-  fi
-  if ! bash -n "$dir/sbx.sh" || ! [[ "$(remote_version "$dir/sbx.sh")" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
-    die "分发脚本语法或版本标记无效，未改动现有安装"
-  fi
-  grep -Fxq "DIST_PROTOCOL=\"$DIST_PROTOCOL\"" "$dir/sbx.sh" \
-    || die "分发脚本不支持事务升级协议；请选择新发布提交"
+  if [[ "$count" != 1 ]] || ! verify_remote_script "$dir/sbx.sh" "$want" "Release sbx.sh.sha256"; then die "分发脚本校验失败，未改动现有安装"; fi
+  if [[ -n "$anchor" ]]; then verify_remote_script "$dir/sbx.sh" "$anchor" "候选脚本显式哈希" || die "候选脚本不匹配显式哈希，未改动现有安装"; fi
+  if ! bash -n "$dir/sbx.sh" || ! [[ "$(remote_version "$dir/sbx.sh")" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then die "分发脚本语法或版本标记无效，未改动现有安装"; fi
+  grep -Eq 'DIST_PROTOCOL="sbx-(release|dist)-v1"' "$dir/sbx.sh" || die "Release 安装器协议不受支持"
   DIST_SCRIPT_SHA="${want,,}"
 }
-
 remote_version() {  # 从下载的脚本里提取 APP_VERSION
   grep -m1 '^APP_VERSION=' "$1" 2>/dev/null | sed -E 's/^APP_VERSION="?([^"]+)"?.*/\1/'
 }
@@ -2513,7 +2519,7 @@ do_update() (
   banner
   require_root
   [[ -z "$force" || "$force" == --force ]] || die "用法: sbx --update [--force]"
-  rev=$(resolve_dist_sha) || { record_failure discovery not-applied || :; die "无法解析官方 dist 提交，未改动现有安装"; }
+  rev=$(resolve_dist_sha) || { record_failure discovery not-applied || :; die "无法解析官方 Release tag，未改动现有安装"; }
   set_dist_pin "$rev"
   umask 077
   staging=$(mktemp -d) || die "无法创建升级暂存目录，未改动现有安装"
@@ -2530,7 +2536,7 @@ do_update() (
 bootstrap_install() (
   local rev staging
   require_root
-  rev=$(resolve_dist_sha) || die "无法解析官方 dist 提交，未开始安装"
+  rev=$(resolve_dist_sha) || die "无法解析官方 Release tag，未开始安装"
   set_dist_pin "$rev"
   umask 077
   staging=$(mktemp -d) || die "无法创建安装暂存目录"
@@ -3535,7 +3541,7 @@ main() {
 $APP_NAME v$APP_VERSION — sing-box 节点 + 流量面板（Go 后端，单二进制）
 
 安装:   按项目 README 从固定提交下载并校验，再运行本地脚本
-分发仓: https://github.com/$DIST_REPO/tree/dist
+发布页: https://github.com/$DIST_REPO/releases
 SBX_RAW_URL 仅为旧版保留，安装及升级不会从它下载。
 菜单:   sbx
 用法:   sbx [选项]

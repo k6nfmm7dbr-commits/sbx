@@ -104,34 +104,22 @@ jobs:
     needs: [regression, musl, build, acceptance]
     permissions:
       contents: write
-    concurrency: publish-dist
+    concurrency: publish-release
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: {persist-credentials: false}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: candidate-${{ github.run_id }}
           path: dist
       - env:
           EXPECTED: ${{ needs.build.outputs.digest }}
         run: bash scripts/verify-dist.sh dist "$EXPECTED"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: refs/heads/dist
-          path: target
-      - name: Fast-forward dist only
-        working-directory: target
+      - name: Publish immutable GitHub Release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git rm -f -- sbx-core-linux-* SHA256SUMS sbx.sh sbx.sh.sha256
-          install -m755 ../dist/sbx-core-linux-* ../dist/sbx.sh .
-          install -m644 ../dist/SHA256SUMS ../dist/sbx.sh.sha256 .
-          git add -f -- sbx-core-linux-* sbx.sh SHA256SUMS sbx.sh.sha256
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          if ! git diff --cached --quiet; then
-            git commit -m "dist: build from $GITHUB_SHA"
-            git fetch --no-tags origin refs/heads/main
-            test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-            git push origin HEAD:refs/heads/dist
-          fi
+          tag="v$(sed -n 's/^APP_VERSION="\([0-9.]*\)"$/\1/p' sbx.sh)"
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "$tag" --generate-notes
+          gh release upload "$tag" dist/* --clobber

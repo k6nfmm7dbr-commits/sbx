@@ -2,7 +2,7 @@
 
 [返回首页](../README.md)
 
-`main` 提供与发布版对应的源码，`dist` 存放安装器、七种架构的 Linux 二进制和校验文件。Web 资源已内嵌，编译后端不需要 Node.js。
+`main` 提供与发布版对应的源码，GitHub Release assets 存放安装器、七种架构的 Linux 二进制和校验文件。Web 资源已内嵌，编译后端不需要 Node.js。
 
 ```bash
 git clone https://github.com/k6nfmm7dbr-commits/sbx.git
