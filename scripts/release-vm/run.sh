@@ -65,7 +65,7 @@ fetch "$image" base.qcow2
 printf '%s  base.qcow2\n' "$sha" | sha512sum -c -
 qemu-img create -q -f qcow2 -F qcow2 -b base.qcow2 disk.qcow2
 qemu-img resize disk.qcow2 +6G
-trap 'if [[ -f console ]]; then tr -d "\r" < console | grep "^GATE:" || :; fi; rm -rf -- "$work"' EXIT
+trap 'if [[ -f console ]]; then tr -d "\r" < console | grep -E "^(GATE:|[[:space:]]*upgrade-transaction|[[:space:]]*phase|[[:space:]]*total)" || :; fi; rm -rf -- "$work"' EXIT
 timeout -k 10s 30m qemu-system-x86_64 -accel tcg -cpu max -m 2048 -smp 2 \
   -no-reboot -display none -monitor none -serial file:console -serial file:result \
   -drive file=disk.qcow2,format=qcow2,if=virtio -drive file=test.iso,format=raw,media=cdrom,readonly=on \
