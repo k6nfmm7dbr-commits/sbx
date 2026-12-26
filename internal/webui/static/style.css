@@ -1063,3 +1063,28 @@ body:has(#bot-dialog[open]){overflow:hidden}body:has(#bot-dialog[open]) .dock{vi
 .forward-row details,.forward-modal details{border-top:1px solid var(--hair);font-size:.875rem}.forward-row summary,.forward-modal summary{cursor:pointer;padding:12px 0;color:var(--accent);font-weight:550}.forward-row details[open],.forward-modal details[open]{padding-bottom:10px}.forward-row .forward-actions{gap:1px}.forward-actions button.btn{font-size:.84rem;padding:0 6px}
 .forward-modal>*{flex:none}.forward-modal .forward-grid,.forward-modal textarea{margin-bottom:12px}.forward-modal>label{margin-bottom:14px}.forward-modal textarea{font:16px system-ui;background:var(--surface-2);border:1px solid var(--line-2);border-radius:var(--field);color:var(--text);padding:10px;width:100%}
 #forward-province-actions{display:flex;gap:8px;margin-top:10px}#forward-province-actions .btn{min-height:36px;padding:6px 12px}.forward-province-fold{margin-top:10px;padding:0 10px;border:1px solid var(--line);border-radius:12px}.forward-province-fold>summary{padding:10px 0;cursor:pointer;font-weight:600}.forward-province-fold>summary small{color:var(--text-3);font-weight:400;margin-left:6px}#forward-provinces label{position:relative;padding:8px 10px;border-radius:10px;background:var(--surface-2);cursor:pointer}#forward-provinces label:has(:checked){color:var(--accent);background:var(--tint)}#forward-provinces label:focus-within{outline:2px solid var(--accent)}#forward-provinces input{position:absolute;inset:0;opacity:0;height:100%;cursor:pointer}
+
+/* Forward card mobile refinement: compact iOS-style information hierarchy */
+@media(max-width:699px){
+  .forward-row{padding:14px;border-radius:16px}
+  .forward-row .forward-route{padding-right:94px}
+  .forward-row .forward-route strong{font-size:1.08rem;line-height:1.3;font-weight:700}
+  .forward-row .protocol-badge{top:-1px;right:0;padding:6px 9px;border-radius:11px;font-size:.72rem}
+  .forward-row .endpoints{grid-template-columns:minmax(104px,1.12fr) 20px minmax(148px,1.58fr);gap:5px;margin:12px 0;padding:0}
+  .forward-row .endpoints>div{padding:9px 8px;min-height:60px;border-radius:11px;gap:2px;overflow:visible}
+  .forward-row .endpoints small{font-size:.68rem;white-space:nowrap;overflow:visible}
+  .forward-row .endpoints b{font-size:.78rem;line-height:1.25;white-space:nowrap;overflow:visible;text-overflow:clip;overflow-wrap:normal;word-break:normal}
+  .forward-row .forward-arrow{font-size:1.25rem}
+  .forward-stats{padding:10px 2px;border-radius:13px;font-size:.69rem}
+  .forward-stats span{padding:0 3px;white-space:nowrap}
+  .forward-stats b{font-size:.82rem;margin-top:4px}
+  .forward-rate{padding:10px 0;font-size:.82rem;gap:18px}
+  .forward-row summary{padding:10px 0;font-size:.82rem}
+  .forward-row .forward-actions{padding-top:8px;gap:0}
+  .forward-actions label{min-height:38px;font-size:.78rem}
+  .forward-actions button.btn{min-height:38px;font-size:.78rem;padding:0 8px}
+}
+@media(min-width:700px){
+  .forward-row .forward-route strong{font-size:1.18rem}
+  .forward-row .endpoints b{font-size:1rem}
+}
