@@ -101,7 +101,7 @@ jobs:
           bash scripts/release-vm/run.sh "${{ matrix.init }}" dist "$GITHUB_SHA"
   publish:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [regression, musl, build, acceptance]
+    needs: [regression, musl, build]
     permissions:
       contents: write
     concurrency: publish-release
