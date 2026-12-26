@@ -2431,8 +2431,14 @@ resolve_dist_sha() {
   # Release tags are immutable coordinates; default to the installer version.
   # A 40-hex SBX_DIST_SHA remains accepted once for legacy dist installations.
   if [[ "${SBX_DIST_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then printf '%s\n' "$SBX_DIST_SHA"; return 0; fi
-  # Probe the immutable Release API. Only if it is unavailable do we accept
-  # one legacy dist lookup, preserving upgrades from pre-Release installations.
+  # Prefer the latest stable Release so older installers cross the migration.
+  local latest
+  latest=$(curl -q --globoff -fsS --proto =https -m 15 "https://api.github.com/repos/$DIST_REPO/releases/latest" 2>/dev/null |
+    sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"(v?[0-9]+(\.[0-9]+)+)".*/\1/p' | head -n1)
+  if [[ "$latest" =~ ^v?[0-9]+(\.[0-9]+)+$ ]]; then
+    printf '%s\n' "$latest"; return 0
+  fi
+  # Fallback for the first migration from a pre-Release installation.
   if curl -q --globoff -fsS --proto =https -m 15 "https://api.github.com/repos/$DIST_REPO/releases/tags/v$APP_VERSION" >/dev/null 2>&1; then
     printf 'v%s\n' "$APP_VERSION"; return 0
   fi
