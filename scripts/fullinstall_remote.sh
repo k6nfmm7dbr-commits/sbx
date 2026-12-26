@@ -60,14 +60,12 @@ check() {
   cmp -s "$dir/sbx.sh" /etc/sbx/sbx.sh
   cmp -s "$dir/sbx-core-linux-amd64" "$core"
   [[ $(sing-box version | awk 'NR==1 {print $3}') == 1.14.9 ]]
-  if [[ -e /etc/sbx/.upgrade-transaction ]]; then
+  if [[ -e /etc/sbx/.upgrade-transaction || -e /etc/sbx/.upgrade-transaction-discard ]]; then
     echo 'GATE: upgrade transaction remains' >&2
-    ls -lad /etc/sbx/.upgrade-transaction >&2 || true
-    ls -la /etc/sbx/.upgrade-transaction >&2 || true
-    find /etc/sbx/.upgrade-transaction -maxdepth 3 -print >&2 || true
-    if [[ -f /etc/sbx/.upgrade-transaction/phase ]]; then
-      sed -n '1p' /etc/sbx/.upgrade-transaction/phase >&2 || true
-    fi
+    { ls -laR /etc/sbx/.upgrade-transaction /etc/sbx/.upgrade-transaction-discard
+      echo '--- phase:'; cat /etc/sbx/.upgrade-transaction/phase /etc/sbx/.upgrade-transaction-discard/phase
+    } 2>&1 | sed 's/^/GATE: tx| /' >&2 || true
+    sed 's/^/GATE: update| /' "$work/update" >&2 || true
     return 1
   fi
   for ((i=0;i<60;i++)); do
