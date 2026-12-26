@@ -54,7 +54,20 @@ fresh() {
 }
 update() {
   if ! SBX_DIST_SHA="$candidate" SBX_UPDATE_SHA256="$(hash "$candidate")" sbx --update "$@" >"$work/update" 2>&1; then
-    sed 's/^/GATE: update| /' "$work/update" >&2 || true
+    {
+      sed 's/^/log: /' "$work/update"
+      echo "-- readyz:"
+      curl -q -sS --max-time 3 -i "$panel/readyz" || true
+      echo
+      echo "-- etc/sbx:"
+      ls -la /etc/sbx || true
+      echo "-- panel log:"
+      if [[ $init == systemd ]]; then
+        journalctl -u sbx-panel -n 40 --no-pager 2>/dev/null || true
+      else
+        tail -n 40 /var/log/messages 2>/dev/null || true
+      fi
+    } 2>&1 | sed 's/^/GATE: update| /' >&2 || true
     return 1
   fi
 }
