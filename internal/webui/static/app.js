@@ -1550,7 +1550,7 @@ async function forwardLoad(){
         ${limits?`<p class="hint">${esc(limits)}</p>`:''}
         ${s?`<div class="forward-stats">${stats}</div><div class="forward-rate"><span class="up">↑ ${fmtRate(s.rate_up)}</span> <span class="down">↓ ${fmtRate(s.rate_down)}</span></div>`:'<p class="hint">流量统计不可用</p>'}
         ${ips?`<details ${expanded.has(String(id))?'open':''}><summary>在线 IP · ${ips.length}　连接 · ${ips.reduce((n,x)=>n+x.tcp+x.udp,0)}</summary>${ips.map(x=>`<div class="forward-peer">${esc(x.ip)} ${esc(x.province)}<small>TCP ${esc(x.tcp)} · UDP ${esc(x.udp)}</small></div>`).join('')||'暂无连接'}</details>`:'<p class="hint">在线 IP 不可用</p>'}
-        <div class="forward-actions"><label class="switch-row compact"><span class="status-text">${status}</span><input class="sw-input forward-toggle" type="checkbox" ${on?'checked':''} aria-label="启停规则"><span class="sw"></span></label><button class="btn ghost forward-edit">编辑</button><button class="btn ghost forward-reset">重置流量</button><button class="btn ghost danger forward-delete">删除</button></div></article>`;
+        <div class="forward-actions"><label class="switch-row compact"><span class="status-text">${status}</span><input class="sw-input forward-toggle" type="checkbox" ${on?'checked':''} aria-label="启停规则"><span class="sw"></span></label><button class="btn ghost forward-edit">编辑</button><button class="btn ghost danger forward-delete">删除</button></div></article>`;
     }).join('');
   }catch(e){if(seq===forwarding.seq)forwardField('list').textContent='加载失败：'+e.message;}
 }
@@ -1616,16 +1616,14 @@ function bindForwarding() {
     const id=row.dataset.forwardId,rule=forwarding.rows.find(x=>String(x.id)===id);
     if(e.target.closest('.forward-edit'))return forwardOpen(rule);
     try{
-      const reset=e.target.closest('.forward-reset');
-      if(reset||e.target.closest('.forward-delete')){
-        const phrase=reset?'重置流量':'删除规则';
-        if(!await typedConfirm({title:phrase,phrase,okText:phrase,body:`<p>${esc(forwardTitle(rule))} · ${esc(rule.listen_port)}</p><p>${reset?'该规则的流量统计将重置。':'该规则将被删除。'}此操作无法撤销。</p>`}))return;
-        await forwardWrite('/'+id+(reset?'/reset':''),reset?'POST':'DELETE');
-        if(!reset&&dailySource.value===id)dailySource.value='all';
-        toast(reset?'流量已重置':'规则已删除');
-      }
-      else if(e.target.closest('.forward-toggle'))await forwardWrite('/'+id+'/toggle','POST',{enabled:e.target.checked});
-      else return;
+    if(e.target.closest('.forward-delete')){
+      const phrase='删除规则';
+      if(!await typedConfirm({title:phrase,phrase,okText:phrase,body:`<p>${esc(forwardTitle(rule))} · ${esc(rule.listen_port)}</p><p>该规则将被删除。此操作无法撤销。</p>`}))return;
+      await forwardWrite('/'+id,'DELETE');
+      if(dailySource.value===id)dailySource.value='all';
+      toast('规则已删除');
+    }
+    else if(e.target.closest('.forward-toggle'))await forwardWrite('/'+id+'/toggle','POST',{enabled:e.target.checked});
     }catch(ex){toast(ex.message);}
     await forwardLoad();
   };

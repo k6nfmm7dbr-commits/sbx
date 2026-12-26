@@ -692,12 +692,10 @@ async function forwardAdvanced(){
     for(const s of ['测试<标签>','203.0.113.22','10 B/s','20 B/s','昨日5 B','192.0.2.5','连接 · 5'])assert.ok(text.includes(s),s);
     h.query('.forward-edit').click();h.query('#forward-form [type=submit]').click();await tick();
     assert.deepEqual(JSON.parse(h.byPath(base+'/7')[0].opts.body).policy,policy);
-    for(const action of ['reset','delete']){
-      h.query('.forward-'+action).click();assert.ok(h.el('typed-confirm-ok').disabled);
-      const input=h.el('typed-confirm-input');input.value=action==='reset'?'重置流量':'删除规则';input.dispatchEvent(new h.window.Event('input'));
-      h.el('typed-confirm-ok').click();await tick();
-    }
-    assert.equal(h.byPath(base+'/7/reset')[0].opts.method,'POST');assert.equal(h.byPath(base+'/7')[1].opts.method,'DELETE');
+    h.query('.forward-delete').click();assert.ok(h.el('typed-confirm-ok').disabled);
+    const input=h.el('typed-confirm-input');input.value='删除规则';input.dispatchEvent(new h.window.Event('input'));
+    h.el('typed-confirm-ok').click();await tick();
+    assert.equal(h.byPath(base+'/7').at(-1).opts.method,'DELETE');
   }finally{h.window.close();}
 }
 async function forwardTrend(){
