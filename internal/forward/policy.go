@@ -76,6 +76,10 @@ func renderFilters(rs []Rule) string {
 	line("add table inet sbx_meter")
 	line("add chain inet sbx_meter transit { type filter hook forward priority 5; policy accept; }")
 	line("flush chain inet sbx_meter transit")
+	// The table may not exist yet (fresh host or an upgrade from a release
+	// without forwarding policies); "delete table" fails in that case, so
+	// create it first and then reset it.
+	line("add table inet sbx_gate")
 	line("delete table inet sbx_gate")
 	line("add table inet sbx_gate")
 	line("add chain inet sbx_gate transit { type filter hook forward priority -5; policy accept; }")
