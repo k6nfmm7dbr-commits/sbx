@@ -7,7 +7,7 @@
 set -Eeuo pipefail
 
 APP_NAME="SBX"
-APP_VERSION="3.0.32"
+APP_VERSION="3.0.33"
 
 # SBX_ROOT 仅用于测试/沙箱安装（把整套目录挪到前缀下），正常安装留空
 ROOT="${SBX_ROOT:-}"
@@ -3059,6 +3059,10 @@ upgrade_cleanup() (
   done
   upgrade_flush "$UPGRADE_DISCARD" && rm -f -- "$UPGRADE_DISCARD/phase" &&
     rmdir -- "$UPGRADE_DISCARD" && upgrade_flush "$APP_DIR"
+  # Some init/service failure paths leave the published journal mountpoint
+  # empty after the discard tombstone is removed. Remove only that verified
+  # empty directory; never recursively delete an unvalidated transaction.
+  [[ ! -d "$UPGRADE_DIR" ]] || rmdir -- "$UPGRADE_DIR"
 )
 
 upgrade_restore_path() {
