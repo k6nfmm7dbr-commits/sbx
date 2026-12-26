@@ -3256,12 +3256,14 @@ upgrade_exit() {
       err "升级失败；已恢复原文件并验证升级前的服务状态"
       UPGRADE_STATE=rolled-back
       upgrade_cleanup || warn "无法清除升级备份：$UPGRADE_DIR 或 $UPGRADE_DISCARD"
+      [[ ! -d "$UPGRADE_DIR" ]] || rmdir -- "$UPGRADE_DIR" || warn "无法移除空升级目录：$UPGRADE_DIR"
     else
       outcome="recovery-required"
       err "升级失败，且无法确认回滚完成；保留备份：$UPGRADE_DIR"
     fi
   else
     upgrade_cleanup || warn "无法清除升级工作目录：$UPGRADE_DIR 或 $UPGRADE_DISCARD"
+    [[ ! -d "$UPGRADE_DIR" ]] || rmdir -- "$UPGRADE_DIR" || warn "无法移除空升级目录：$UPGRADE_DIR"
     if [[ "$rc" == 0 && "$UPGRADE_STATE" == committed ]]; then ok "升级完成 → v$APP_VERSION ($DIST_SHA)"; fi
   fi
   if [[ "$rc" != 0 ]]; then record_failure "$FAIL_STAGE" "$outcome" || warn "未能保存诊断"; fi
