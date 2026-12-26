@@ -7,7 +7,7 @@
 set -Eeuo pipefail
 
 APP_NAME="SBX"
-APP_VERSION="3.0.31"
+APP_VERSION="3.0.32"
 
 # SBX_ROOT 仅用于测试/沙箱安装（把整套目录挪到前缀下），正常安装留空
 ROOT="${SBX_ROOT:-}"
@@ -530,24 +530,41 @@ port_busy() {
 }
 
 
-upgrade_check_node_ports() {
-  local p line occupied=0 nodes
-  nodes=$(panel_get nodes_file 2>/dev/null || true)
-  [[ -n "$nodes" ]] || return 1
-  command -v ss >/dev/null 2>&1 || { warn "无法检查节点端口占用，拒绝升级"; return 1; }
-  [[ -f "$nodes" && ! -L "$nodes" ]] || return 0
-  while read -r p; do
-    [[ "$p" =~ ^[0-9]+$ ]] || continue
-    while IFS= read -r line; do
-      [[ -z "$line" ]] && continue
-      if [[ "$line" != *sing-box* ]]; then
-        warn "节点端口 $p 已被其他进程占用：${line##*users:}"
-        occupied=1
-      fi
-    done < <(ss -Hlnptu "sport = :$p" 2>/dev/null || true)
-  done < <(jq -r '.[].port // empty' "$nodes" 2>/dev/null || true)
-  (( occupied == 0 ))
+upgrade_managed_pid() {
+  local pid
+  case "$INIT_SYS" in
+    systemd) pid=$(upgrade_command systemctl show --property=MainPID --value sing-box.service) || return 1 ;;
+    openrc) pid=$(cat -- "$ROOT/run/sing-box.pid") || return 1 ;;
+    *) return 1 ;;
+  esac
+  [[ "$pid" =~ ^[1-9][0-9]*$ && "/proc/$pid/exe" -ef "$SB_BIN" ]] || return 1
+  svc_do status sing-box || return 1
+  printf '%s\n' "$pid"
 }
+
+upgrade_check_node_ports() {
+  sbx_host_runtime || return 0
+  local ports p rows line pid owner
+  ports=$(upgrade_command "$UPGRADE_DIR/stage/sbx-core" node ports 2>/dev/null) || {
+    warn "无法读取有效节点端口"; return 1;
+  }
+  [[ -n "$ports" ]] || return 0
+  command -v ss >/dev/null 2>&1 || { warn "缺少 ss，请安装 iproute2"; return 1; }
+  while IFS= read -r p; do
+    [[ "$p" =~ ^[1-9][0-9]{0,4}$ ]] && valid_port "$p" || return 1
+    rows=$(upgrade_command ss -Hlnptu "sport = :$p" 2>/dev/null) || {
+      warn "无法检查节点端口 $p"; return 1;
+    }
+    [[ -n "$rows" ]] || continue
+    pid=$(upgrade_managed_pid 2>/dev/null) || { warn "无法确认端口 $p 属于受管服务"; return 1; }
+    # Require exactly one identified owner. Never print raw ss process details.
+    owner='[[:space:]]users:\(\("[^"]+",pid='"$pid"',fd=[0-9]+\)\)[[:space:]]*$'
+    while IFS= read -r line; do
+      [[ "$line" =~ $owner ]] || { warn "节点端口 $p 被占用或归属不明"; return 1; }
+    done <<< "$rows"
+  done <<< "$ports"
+}
+
 pick_port() {
   local p rc
   for _ in $(seq 1 60); do
@@ -1535,7 +1552,7 @@ setup_services() {
   case "$INIT_SYS" in
     systemd)
       if [[ -n "$ROOT" ]]; then mkdir -p -- "$UNIT_DIR" || return 1; fi
-      cat > "$UNIT_DIR"/sing-box.service <<EOF
+      cat > "$UNIT_DIR"/sing-box.service <<EOF || return 1
 [Unit]
 Description=sing-box service
 Documentation=https://sing-box.sagernet.org
@@ -1558,7 +1575,7 @@ CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
 WantedBy=multi-user.target
 EOF
 
-      cat > "$UNIT_DIR"/sbx-firewall.service <<EOF
+      cat > "$UNIT_DIR"/sbx-firewall.service <<EOF || return 1
 [Unit]
 Description=SBX traffic counters (netfilter)
 After=network-pre.target
@@ -1578,7 +1595,7 @@ EOF
 
 # >>> panel-unit（tests/installer_flow_test.sh 提取本区块做沙箱路径校验；
 # 标记必须在行首——测试用 sed '/^# >>> panel-unit/' 提取，缩进会匹配不到）
-      cat > "$UNIT_DIR"/sbx-panel.service <<EOF
+      cat > "$UNIT_DIR"/sbx-panel.service <<EOF || return 1
 [Unit]
 Description=SBX traffic panel
 After=network-online.target sbx-firewall.service
@@ -1627,14 +1644,14 @@ WantedBy=multi-user.target
 EOF
 # <<< panel-unit
       if sbx_host_runtime; then
-        systemctl daemon-reload
-        if [[ "$mode" != update ]]; then systemctl enable sing-box sbx-firewall sbx-panel >/dev/null 2>&1; fi
+        systemctl daemon-reload || return 1
+        if [[ "$mode" != update ]]; then systemctl enable sing-box sbx-firewall sbx-panel >/dev/null 2>&1 || return 1; fi
       fi
       ;;
 
     openrc)
       if [[ -n "$ROOT" ]]; then mkdir -p -- "$INIT_DIR" || return 1; fi
-      cat > "$INIT_DIR"/sing-box <<EOF
+      cat > "$INIT_DIR"/sing-box <<EOF || return 1
 #!/sbin/openrc-run
 name="sing-box"
 description="sing-box service"
@@ -1649,7 +1666,7 @@ export SBX_DIR="$APP_DIR" SBX_CONF="$PANEL_CONF" SBX_SB_CONF="$SB_CONF"
 start_pre() { "$CORE_BIN" enforce-access; }
 depend() { need net; after sbx-firewall; }
 EOF
-      cat > "$INIT_DIR"/sbx-firewall <<EOF
+      cat > "$INIT_DIR"/sbx-firewall <<EOF || return 1
 #!/sbin/openrc-run
 name="sbx-firewall"
 description="SBX traffic counters"
@@ -1657,7 +1674,7 @@ depend() { before sing-box sbx-panel; }
 start() { $CORE_BIN apply; }
 stop()  { $CORE_BIN clear; }
 EOF
-      cat > "$INIT_DIR"/sbx-panel <<EOF
+      cat > "$INIT_DIR"/sbx-panel <<EOF || return 1
 #!/sbin/openrc-run
 name="sbx-panel"
 description="SBX traffic panel"
@@ -1671,11 +1688,11 @@ output_log="$ROOT/var/log/sbx-panel.log"
 error_log="$ROOT/var/log/sbx-panel.log"
 depend() { need net; after sbx-firewall; }
 EOF
-      chmod +x "$INIT_DIR/sing-box" "$INIT_DIR/sbx-firewall" "$INIT_DIR/sbx-panel"
+      chmod +x "$INIT_DIR/sing-box" "$INIT_DIR/sbx-firewall" "$INIT_DIR/sbx-panel" || return 1
       if [[ "$mode" != update ]] && sbx_host_runtime; then
-        rc-update add sbx-firewall default >/dev/null 2>&1
-        rc-update add sing-box default >/dev/null 2>&1
-        rc-update add sbx-panel default >/dev/null 2>&1
+        rc-update add sbx-firewall default >/dev/null 2>&1 || return 1
+        rc-update add sing-box default >/dev/null 2>&1 || return 1
+        rc-update add sbx-panel default >/dev/null 2>&1 || return 1
       fi
       ;;
     *) return 0 ;;
@@ -2410,7 +2427,7 @@ install_self() {
 resolve_dist_sha() {
   local rev="${SBX_DIST_SHA:-}" refs
   if [[ -z "$rev" ]] && command -v git >/dev/null 2>&1; then
-    refs=$(git ls-remote "https://github.com/$DIST_REPO.git" refs/heads/dist 2>/dev/null) || refs=""
+    refs=$(GIT_TERMINAL_PROMPT=0 timeout -k 3 15 git ls-remote "https://github.com/$DIST_REPO.git" refs/heads/dist 2>/dev/null) || refs=""
     rev=$(awk '$2=="refs/heads/dist" {print $1}' <<< "$refs")
   fi
   if [[ -z "$rev" ]]; then
@@ -2496,7 +2513,7 @@ do_update() (
   banner
   require_root
   [[ -z "$force" || "$force" == --force ]] || die "用法: sbx --update [--force]"
-  rev=$(resolve_dist_sha) || die "无法解析官方 dist 提交，未改动现有安装"
+  rev=$(resolve_dist_sha) || { record_failure discovery not-applied || :; die "无法解析官方 dist 提交，未改动现有安装"; }
   set_dist_pin "$rev"
   umask 077
   staging=$(mktemp -d) || die "无法创建升级暂存目录，未改动现有安装"
@@ -2504,7 +2521,9 @@ do_update() (
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  trap 'record_failure distribution not-applied || :; rm -rf -- "$staging"' EXIT
   fetch_dist_script "$staging" "${SBX_UPDATE_SHA256:-}"
+  trap 'rm -rf -- "$staging"' EXIT
   SBX_SCRIPT_SHA256="$DIST_SCRIPT_SHA" bash "$staging/sbx.sh" --apply-update "$rev" "$force"
 )
 
@@ -2523,12 +2542,64 @@ bootstrap_install() (
   SBX_SCRIPT_SHA256="$DIST_SCRIPT_SHA" bash "$staging/sbx.sh" --install-dist "$rev"
 )
 
+# Parse only the flat, typed JSON vocabulary emitted by the two probes. Reject
+# duplicate keys, trailing data and nested lookalikes without requiring jq.
+upgrade_probe_json() {
+  local endpoint=$1 rest=$2 key value seen=, ws=$'[ \t\r\n]*'
+  local field="^${ws}\"([a-z_]+)\"${ws}:${ws}(true|false|0|-?[1-9][0-9]*)${ws}([,}])"
+  collector=unknown
+  [[ "$rest" =~ ^${ws}\{ ]] || return 1
+  rest=${rest:${#BASH_REMATCH[0]}}
+  while [[ "$rest" =~ $field ]]; do
+    key=${BASH_REMATCH[1]} value=${BASH_REMATCH[2]}
+    rest=${rest:${#BASH_REMATCH[0]}}
+    [[ "$seen" != *",$key,"* ]] || return 1
+    seen+="$key,"
+    case "$endpoint:$key:$value" in
+      readyz:ready:true|healthz:ok:true|*:policy_ok:true) ;;
+      *:collector_ok:true|*:collector_ok:false) collector=$value ;;
+      healthz:sample_age_s:true|healthz:sample_age_s:false) return 1 ;;
+      healthz:sample_age_s:*) ;;
+      *) return 1 ;;
+    esac
+    if [[ ${BASH_REMATCH[3]} == '}' ]]; then
+      [[ "$rest" =~ ^${ws}$ ]] || return 1
+      if [[ $endpoint == readyz ]]; then
+        [[ $seen == *,ready,* && $seen == *,policy_ok,* ]]
+      else
+        [[ $seen == *,ok,* ]]
+      fi
+      return $?
+    fi
+  done
+  return 1
+}
+
+upgrade_probe() {
+  local reply status endpoint
+  for endpoint in readyz healthz; do
+    # Preserve the curl exit code (pipefail); turn embedded NUL into invalid JSON.
+    PROBE_FAILURE=transport
+    reply=$(curl -q --noproxy '*' -sS --max-time 2 --max-filesize 4096 \
+      -w '\n%{http_code}' "$1/$endpoint" 2>/dev/null | LC_ALL=C tr '\000' '!') || return 1
+    [[ $reply == *$'\n'* && ${#reply} -le 4100 ]] || return 1
+    status=${reply##*$'\n'}
+    if [[ "$2:$endpoint:$status" == legacy:readyz:404 ]]; then continue; fi
+    PROBE_FAILURE="http-status"
+    [[ $status == 200 ]] || return 1
+    PROBE_FAILURE=readiness
+    upgrade_probe_json "$endpoint" "${reply%$'\n'*}" || return 1
+    return 0
+  done
+  return 1
+}
+
 # Both services must remain up across consecutive samples. For the panel also
 # probe the actual HTTP listener (not an external reverse proxy).
 upgrade_health() {
-  local want_sb="$1" want_panel="$2" addr="" listen port sample good=0 valid body=""
-  local endpoint=readyz ready_pattern='^\{"collector_ok":(true|false),"policy_ok":true,"ready":true\}$'
-  [[ "${3:-}" != legacy ]] || endpoint=healthz
+  local want_sb="$1" want_panel="$2" addr="" listen port sample good=0 valid
+  local collector=unknown state
+  PROBE_FAILURE=config
   sbx_host_runtime || return 0
   if [[ "$want_panel" == 1 ]]; then
     listen=$(panel_get listen) || return 1
@@ -2539,28 +2610,25 @@ upgrade_health() {
       ::) listen=::1 ;;
     esac
     [[ "$listen" =~ ^[a-zA-Z0-9_.:%-]+$ ]] || return 1
-    addr="http://$(host_for_uri "$listen"):$port/${endpoint}"
+    addr="http://$(host_for_uri "$listen"):$port"
   fi
   for ((sample=0; sample<60; sample++)); do
     valid=1
-    if [[ "$want_sb" == 1 ]]; then
-      svc_do status sing-box || valid=0
-    elif svc_do status sing-box; then
+    PROBE_FAILURE="kernel-state"
+    if ! state=$(upgrade_service_state sing-box) || [[ $state != "$want_sb" ]]; then
       valid=0
-    fi
-    if [[ "$want_panel" == 1 ]]; then
-      if ! svc_do status sbx-panel || ! body=$(curl -q --noproxy '*' -fsS --max-time 2 "$addr" 2>/dev/null); then
-        valid=0
-      elif [[ "$endpoint" == readyz ]] && ! [[ "$body" == *'"ready":true'* && "$body" == *'"policy_ok":true'* ]]; then
-        valid=0
-      fi
-    elif svc_do status sbx-panel; then
+    elif ! state=$(upgrade_service_state sbx-panel) || [[ $state != "$want_panel" ]]; then
+      PROBE_FAILURE="panel-state"
       valid=0
+    elif [[ $want_panel == 1 ]] && ! upgrade_probe "$addr" "${3:-}"; then
+      valid=0
+    else
+      PROBE_FAILURE=unstable
     fi
     if [[ "$valid" == 1 ]]; then
       good=$((good + 1))
       if [[ "$good" == 3 ]]; then
-        if [[ "$endpoint:$body" == 'readyz:{"collector_ok":false,'* ]]; then
+        if [[ "$collector" == false ]]; then
           warn "转发和面板已就绪，但流量采集尚未就绪"
         fi
         return 0
@@ -3155,26 +3223,44 @@ upgrade_recovery_restore() {
 upgrade_status() { upgrade_recovery_status "$@"; }
 upgrade_recover() { upgrade_recovery_restore "$@"; }
 
+# Outside the rollback journal. Never copy command output, URLs, response bodies,
+# node details, process names or environment strings into a diagnostic.
+record_failure() (
+  local stage=$1 outcome=$2 file
+  [[ $stage =~ ^[a-z-]+$ && $outcome =~ ^[a-z-]+$ ]] || return 1
+  err "失败阶段：$stage；恢复状态：$outcome"
+  upgrade_parent_chain "$APP_DIR" || return 1
+  umask 077
+  file=$(mktemp "$APP_DIR/.sbx-failure.XXXXXXXX") || return 1
+  printf 'time=%s\nstage=%s\noutcome=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$stage" "$outcome" > "$file" || return 1
+  err "脱敏诊断：$file"
+)
+
 upgrade_exit() {
   local rc="$1"
+  local outcome="not-applied"
   trap - EXIT
   trap '' HUP INT TERM
   if [[ "$UPGRADE_REQUIRE_EXPLICIT" == 1 ]] || ! upgrade_inspect; then
+    outcome="inspect-required"
     err "无法确认升级事务状态；保留备份：$UPGRADE_DIR"
     [[ "$rc" != 0 ]] || rc=1
   elif [[ "$UPGRADE_STATE" == dirty ]]; then
     [[ "$rc" != 0 ]] || rc=1
     if upgrade_restore; then
+      outcome="rolled-back"
       err "升级失败；已恢复原文件并验证升级前的服务状态"
       UPGRADE_STATE=rolled-back
       upgrade_cleanup || warn "无法清除升级备份：$UPGRADE_DIR 或 $UPGRADE_DISCARD"
     else
+      outcome="recovery-required"
       err "升级失败，且无法确认回滚完成；保留备份：$UPGRADE_DIR"
     fi
   else
     upgrade_cleanup || warn "无法清除升级工作目录：$UPGRADE_DIR 或 $UPGRADE_DISCARD"
     if [[ "$rc" == 0 && "$UPGRADE_STATE" == committed ]]; then ok "升级完成 → v$APP_VERSION ($DIST_SHA)"; fi
   fi
+  if [[ "$rc" != 0 ]]; then record_failure "$FAIL_STAGE" "$outcome" || warn "未能保存诊断"; fi
   exit "$rc"
 }
 
@@ -3237,6 +3323,7 @@ apply_update() {
     [[ "$UPGRADE_SOURCE" == "${SBX_SCRIPT_SHA256:-$UPGRADE_SOURCE}" ]] || die "无法记录已验证的升级脚本哈希"
   UPGRADE_REQUIRE_EXPLICIT=0
   upgrade_begin || die "无法建立持久升级事务，请先检查 $UPGRADE_DIR"
+  FAIL_STAGE=staging
   trap 'upgrade_exit "$?"' EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
@@ -3247,8 +3334,15 @@ apply_update() {
     ok "安装器和后端已是固定分发提交 $DIST_SHA 的版本，无需升级"
     return 0
   fi
+  FAIL_STAGE=dependencies
   upgrade_preflight
-  upgrade_check_node_ports || die "节点端口存在外部进程占用；未停止现有服务，先释放冲突端口"
+  FAIL_STAGE="kernel-check"
+  local kernel="$SB_BIN"
+  if [[ -f "$UPGRADE_DIR/stage/sing-box" ]]; then kernel="$UPGRADE_DIR/stage/sing-box"; fi
+  upgrade_command "$kernel" check -c "$SB_CONF" >/dev/null 2>&1 || die "内核配置预检失败；未停止现有服务"
+  FAIL_STAGE="node-ports"
+  upgrade_check_node_ports || die "节点端口检查失败；未停止现有服务"
+  FAIL_STAGE=snapshot
   # Preexisting candidates are evidence of a separate unfinished operation.
   ! upgrade_exists "${UPGRADE_PATHS[7]}" && ! upgrade_exists "$SB_CONF.candidate" \
     || die "存在未提交的节点候选文件，拒绝升级"
@@ -3265,7 +3359,9 @@ apply_update() {
   upgrade_phase dirty "$digest" || die "无法持久记录升级恢复点；保留备份"
   UPGRADE_REQUIRE_EXPLICIT=0
   ! upgrade_recovery_blocked || die "存在其他未完成的恢复事务，拒绝升级"
+  FAIL_STAGE=stop
   upgrade_stop_consumers || die "无法停止现有服务，取消升级"
+  FAIL_STAGE=replace
   upgrade_replace "$UPGRADE_DIR/stage/sbx-core" "$CORE_BIN" 0755 || die "无法替换 sbx-core"
   if [[ -f "$UPGRADE_DIR/stage/sing-box" ]]; then
     upgrade_replace "$UPGRADE_DIR/stage/sing-box" "$SB_BIN" 0755 || die "无法替换 sing-box"
@@ -3280,25 +3376,36 @@ apply_update() {
     sb_version_key "$kernel_version" >/dev/null || die "升级后 sing-box 版本输出无效"
     "$SB_BIN" check -c "$SB_CONF" || die "升级后 sing-box 配置校验失败"
   fi
+  FAIL_STAGE=migration
   "$CORE_BIN" config-migrate >/dev/null || die "升级后配置迁移失败"
   upgrade_snapshot_paths_match "$CORE_BIN" "$PANEL_CONF" && upgrade_targets || die "升级后配置路径超出恢复范围"
+  FAIL_STAGE=services
   setup_services update || die "升级后服务配置失败"
   # Managed ruleset/commit calls may access configured paths or touch nftables.
   if sbx_host_runtime; then
+    FAIL_STAGE=rulesets
     core_node rulesets >/dev/null || die "升级后规则集更新失败"
+    FAIL_STAGE="node-sync"
     core_node sync >/dev/null || die "升级后节点暂存失败"
+    FAIL_STAGE="node-commit"
     commit_node >/dev/null || die "升级后节点提交失败"
   fi
   if sbx_host_runtime; then
+    FAIL_STAGE="kernel-start"
     if ! svc_do status sing-box; then
       svc_do start sing-box || die "无法启动 sing-box"
     fi
+    FAIL_STAGE=firewall
     fw_apply || die "无法应用计数规则"
+    FAIL_STAGE="panel-start"
     svc_do start sbx-panel || die "无法启动面板"
-    upgrade_health 1 1 || die "升级后服务健康检查失败"
+    FAIL_STAGE=health
+    upgrade_health 1 1 || { FAIL_STAGE="health-$PROBE_FAILURE"; die "升级后服务健康检查失败"; }
   fi
+  FAIL_STAGE=wrapper
   install_self
   ! upgrade_recovery_blocked || die "存在未完成的恢复事务，拒绝提交升级"
+  FAIL_STAGE=commit
   # A failure to confirm the final marker is ambiguous: let explicit recovery
   # inspect what survived, rather than starting another mutation from the trap.
   UPGRADE_REQUIRE_EXPLICIT=1
@@ -3316,12 +3423,16 @@ do_install() {
   # （全新机器上是纯 no-op：没有 iptables.sh，也没有 SBX_IN/SBX_OUT 链）。
   cleanup_legacy_backend
   prepare_dirs
+  FAIL_STAGE="install-binaries"
+  trap 'if (( $? != 0 )); then record_failure "$FAIL_STAGE" install-incomplete || warn "未能保存诊断"; fi' EXIT
   install_sbx_core
   install_sing_box
   ensure_sb_config
   ensure_panel_conf
   install_self
-  setup_services
+  FAIL_STAGE="install-services"
+  setup_services || die "安装服务定义或注册服务失败"
+  FAIL_STAGE="install-config"
 
   local host host6
   host="$(public_ip)"
@@ -3338,15 +3449,19 @@ do_install() {
 
   # 启动服务前修掉可能让 sing-box DNS 全废的 resolv.conf 误判（见函数注释）
   fix_resolv_conf_misdetection
+  FAIL_STAGE="install-start"
   start_all
   # 全新安装的计数规则应用失败必须让用户知道，不能静默带过
   fw_apply || warn "计数规则应用失败，流量统计暂不可用；可在菜单中重试"
 
+  FAIL_STAGE="install-health"
   if sbx_host_runtime && ! upgrade_health 1 1; then
+    FAIL_STAGE="install-health-$PROBE_FAILURE"
     err "安装未完成：sing-box 或流量面板未就绪。配置已保留，请检查服务日志。"
     return 1
   fi
 
+  trap - EXIT
   local nnum
   nnum=$(core_node count)
 
