@@ -836,8 +836,8 @@ install_sbx_core() (
   if [[ -n "${SBX_CORE_BIN:-}" ]]; then
     env_valid_executable "$SBX_CORE_BIN" || die "SBX_CORE_BIN 不再指向有效本地二进制"
   else
-    [[ "$DIST_SHA" =~ ^[0-9a-f]{40}$ && -n "$DIST_BASE" ]] \
-      || die "缺少固定分发提交，拒绝下载 sbx-core"
+    [[ ("$DIST_SHA" =~ ^[0-9a-f]{40}$ && -n "$DIST_BASE") || -n "$DIST_ASSET_BASE" ]] \
+      || die "缺少固定 Release，拒绝下载 sbx-core"
     arch=$(sb_arch) || die "无法确定 sbx-core CPU 架构"
     name="sbx-core-linux-${arch}"
   fi
@@ -864,8 +864,8 @@ install_sbx_core() (
   # Only binary bytes can be mirrored. The official immutable manifest
   # authenticates those bytes, even if a custom mirror serves a rolling URL.
   local base="${SBX_RAW_BASE:-${DIST_ASSET_BASE:-$DIST_BASE}}"
-  curl -q --globoff -fsS --retry 6 --retry-all-errors --retry-delay 3 --proto =https -m 60 -o "$tmp/SHA256SUMS" "${DIST_ASSET_BASE:-$DIST_BASE}/SHA256SUMS" \
-    || die "从固定官方提交下载 SHA256SUMS 失败"
+  curl -q --globoff -L -fsS --retry 6 --retry-all-errors --retry-delay 3 --proto =https -m 60 -o "$tmp/SHA256SUMS" "${base%/}/SHA256SUMS" \
+    || die "从固定 Release 下载 SHA256SUMS 失败"
   if [[ -x "$CORE_BIN" ]] && verify_core_checksum "$CORE_BIN" "$tmp/SHA256SUMS" "$name" 2>/dev/null \
      && [[ "$(core_version_of "$CORE_BIN")" == "$APP_VERSION" ]]; then
     ok "sbx-core 已是最新: $("$CORE_BIN" version 2>/dev/null | head -1)"
