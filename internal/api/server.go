@@ -41,10 +41,13 @@ func New(cfg *config.Config, db *database.DB, src traffic.LiveSource, pol *polic
 
 // Server 持有面板运行依赖。
 type Server struct {
-	cfg    *config.Config
-	db     *database.DB
-	src    traffic.LiveSource
-	policy *policy.Service
+	telegramMu     sync.RWMutex
+	telegramState  *telegramSnapshot
+	telegramReload func(string, map[int64]struct{})
+	cfg            *config.Config
+	db             *database.DB
+	src            traffic.LiveSource
+	policy         *policy.Service
 
 	// apiLimiter 为每个 RemoteAddr IP 提供有界的 API 令牌桶；零值可直接安全使用。
 	apiLimiter apiRateLimiter
@@ -202,7 +205,7 @@ func (s *Server) serveRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 		s.handleGet(w, r, route)
 	case http.MethodPost:
-		if strings.HasPrefix(route, "/api/nodes") || strings.HasPrefix(route, "/api/port-forwards") || route == "/api/logout" || route == "/api/rule-data" {
+		if strings.HasPrefix(route, "/api/nodes") || strings.HasPrefix(route, "/api/port-forwards") || route == "/api/telegram/test" || route == "/api/logout" || route == "/api/rule-data" {
 			s.handleAPI(w, r, route)
 			return
 		}
@@ -236,11 +239,12 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, route string)
 			collectorOK = st.Error == "" && st.LastOK > 0
 		}
 		status := http.StatusOK
-		if !policyOK {
+		ready := policyOK && (s.forward == nil || s.forward.Ready())
+		if !ready {
 			status = http.StatusServiceUnavailable
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		s.sendJSON(w, r, status, map[string]bool{"ready": policyOK, "policy_ok": policyOK, "collector_ok": collectorOK})
+		s.sendJSON(w, r, status, map[string]bool{"ready": ready, "policy_ok": policyOK, "collector_ok": collectorOK})
 
 	case "/healthz":
 		// 存活探针必须始终免鉴权、HTTP 200 且 ok:true：systemd/外部监控只据此判断

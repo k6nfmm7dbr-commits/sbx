@@ -111,6 +111,8 @@ func TestClearScopes(t *testing.T) {
 			want := map[string]bool{"sbx_traffic": true}
 			if uninstall {
 				clearFunc = ClearUninstall
+				want["sbx_forward"] = true
+				want["sbx_forward6"] = true
 				want["sbx_policy"] = true
 				want["sbx_access_guard"] = true
 			}
@@ -122,7 +124,7 @@ func TestClearScopes(t *testing.T) {
 				if len(fields) >= 2 && fields[0] == "nft" && fields[1] == "-j" {
 					continue
 				}
-				if len(fields) != 5 || fields[0] != "nft" || fields[1] != "delete" || fields[2] != "table" || fields[3] != "inet" || !want[fields[4]] {
+				if len(fields) != 5 || fields[0] != "nft" || fields[1] != "delete" || fields[2] != "table" || fields[3] != clearFamily(fields[4]) || !want[fields[4]] {
 					t.Errorf("unexpected clear command: %q", line)
 					continue
 				}
@@ -233,4 +235,14 @@ func TestOnceCorruptConfigWritesNothing(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("损坏配置下 Once 产生了数据库写入痕迹: %v", entries)
 	}
+}
+
+func clearFamily(n string) string {
+	switch n {
+	case "sbx_forward":
+		return "ip"
+	case "sbx_forward6":
+		return "ip6"
+	}
+	return "inet"
 }

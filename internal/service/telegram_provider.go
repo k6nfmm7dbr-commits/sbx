@@ -3,10 +3,10 @@ package service
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/config"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/traffic"
+	"strings"
 )
 
 type telegramProvider struct {
@@ -26,8 +26,15 @@ func (p telegramProvider) Command(ctx context.Context, cmd string) (string, erro
 		if e != nil {
 			return "", e
 		}
-		b, e := json.Marshal(s)
-		return string(b), e
+		if cmd == "nodes" {
+			var b strings.Builder
+			fmt.Fprintf(&b, "节点共 %d 个", len(s.Nodes))
+			for _, n := range s.Nodes {
+				fmt.Fprintf(&b, "\n%s · 今日 %s", n.Name, traffic.Human(n.Today.Rx+n.Today.Tx))
+			}
+			return b.String(), nil
+		}
+		return fmt.Sprintf("今日 %s · 累计 %s\n上传 %s/s · 下载 %s/s", traffic.Human(s.Today.Rx+s.Today.Tx), traffic.Human(s.Total.Rx+s.Total.Tx), traffic.Human(int64(s.RateTotal.Rx)), traffic.Human(int64(s.RateTotal.Tx))), nil
 	default:
 		return "未知命令", nil
 	}

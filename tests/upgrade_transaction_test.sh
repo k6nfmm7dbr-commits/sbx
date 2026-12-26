@@ -12,7 +12,7 @@ mkdir "$tmp/bin" "$tmp/dist"
 # Bypass root and pin platform detection to Debian/OpenRC so every external
 # package, firewall and service call below can be checked by a strict mock.
 sed -e 's/^require_root().*/require_root() { :; }/' \
-    -e 's/sample<20/sample<3/' \
+    -e 's/sample<60/sample<3/' \
     -e '/^main "\$@"$/i detect_platform() { OS_FAMILY=debian; PKG=apt; INIT_SYS=openrc; }; sbx_host_runtime() { :; }' \
     "$repo/sbx.sh" > "$tmp/invoker"
 cp "$tmp/invoker" "$tmp/dist/sbx.sh"
@@ -39,11 +39,13 @@ if [[ "$url" == http://127.0.0.1:9090/healthz || "$url" == http://127.0.0.1:9090
   if [[ "$MOCK_FAIL" == health-all || ( "$MOCK_FAIL" == health && -e "$MOCK_TMP/new-core" ) ]]; then exit 22; fi
   [[ -e "$MOCK_TMP/sbx-panel" ]] || exit 22
   if [[ "$url" == */readyz ]]; then
-    [[ -e "$MOCK_TMP/new-core" ]] || exit 22
+    [[ -e "$MOCK_TMP/new-core" ]] || { printf 'missing\n404'; exit 0; }
+    if [[ $MOCK_FAIL == policy ]]; then printf '{"ready":true,"policy_ok":false}\n200'; exit 0; fi
     printf '%s\n' '{"collector_ok":true,"policy_ok":true,"ready":true}'
   else
     printf '%s\n' '{"ok":true}'
   fi
+  printf 200
   exit 0
 fi
 case "$url" in
@@ -113,6 +115,11 @@ cat > "$tmp/bin/rc-update" <<'MOCK'
 printf 'unexpected rc-update %s\n' "$*" >> "$MOCK_TMP/calls"
 exit 98
 MOCK
+cat > "$tmp/bin/ss" <<'MOCK'
+#!/usr/bin/env bash
+echo ss >> "$MOCK_TMP/calls"
+exit 1
+MOCK
 cat > "$tmp/bin/sleep" <<'MOCK'
 #!/usr/bin/env bash
 :
@@ -130,7 +137,7 @@ set -euo pipefail
 # Fixture identity (old/new differs only in this line).
 new=1
 if [[ "$1" == version ]]; then
-  echo 'sbx-core v3.0.31'
+  echo 'sbx-core v3.0.32'
   exit 0
 fi
 printf 'core %s %s\n' "$new" "$*" >> "$MOCK_TMP/calls"
@@ -145,6 +152,11 @@ case "$1:$*" in
     printf migrated > "$SBX_SB_CONF"
     printf migrated > "$SBX_DIR/panel.json"
     [[ "$MOCK_FAIL" != migrate ]] ;;
+  'node:node ports')
+    case $MOCK_FAIL in
+      ports) echo sensitive-stderr >&2; exit 7 ;;
+      ss) echo 12345 ;;
+    esac ;;
   'node:node rulesets') echo new-cache > "${SBX_SB_CONF%/*}/rulesets/cache" ;;
   'node:node sync')
     [[ ${SBX_LOCK_HELD:-} == 1 && -e /proc/$$/fd/9 ]]
@@ -179,7 +191,7 @@ reset() {
   cp "$tmp/invoker" "$app/sbx.sh"
   printf old-wrapper > "$bin/sbx"
   cp "$tmp/old-core" "$bin/sbx-core"
-  printf '#!/usr/bin/env bash\necho sing-box version 1.14.9\n' > "$bin/sing-box"
+  printf '#!/usr/bin/env bash\nif [[ $1 == check && $MOCK_FAIL == kernel ]]; then exit 2; fi\necho sing-box version 1.14.9\n' > "$bin/sing-box"
   chmod 755 "$bin/sbx-core" "$bin/sing-box"
   printf old-panel > "$app/panel.json"
   printf old-nodes > "$app/custom-nodes.json"
@@ -275,10 +287,24 @@ for failure in apt nft; do
 done
 echo 'PASS: read-only APT and nftables preflight abort before live upgrade'
 
-for failure in migrate start health wrapper; do
+for failure in kernel ports ss; do
+  reset
+  MOCK_FAIL=$failure run fail
+  restored
+  if rg -q 'service .* stop|config-migrate' "$tmp/calls"; then report_fail 'late preflight'; fi
+  diag=("$app"/.sbx-failure.*)
+  [[ ${#diag[@]} == 1 && $(stat -c %a "${diag[0]}") == 600 ]]
+  rg -qx 'stage=(kernel-check|node-ports)' "${diag[0]}"
+  rg -qx 'outcome=not-applied' "${diag[0]}"
+  if rg -q 'sensitive-stderr' "${diag[0]}" "$tmp/out"; then report_fail 'leaked stderr'; fi
+done
+echo 'PASS: kernel, node and ss failures abort before stop with private diagnostics'
+
+for failure in migrate start health policy wrapper; do
   reset
   MOCK_FAIL=$failure run fail
   log '已恢复原文件并验证'; no_log '升级完成'; restored
+  rg -qx 'outcome=rolled-back' "$app"/.sbx-failure.*
   [[ -e "$tmp/sing-box" && -e "$tmp/sbx-panel" ]]
 done
 reset

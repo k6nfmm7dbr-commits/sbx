@@ -76,3 +76,57 @@ func contains(s, x string) bool {
 		return false
 	}()
 }
+
+func TestAtomicForwardLifecycle(t *testing.T) {
+	ctx := context.Background()
+	bad := false
+	calls := 0
+	s, e := New(dbForTest(t), NftApplyFunc(func(ctx context.Context, script string) error {
+		calls++
+		if bad {
+			return errors.New("fixture")
+		}
+		return nil
+	}))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = s.Restore(ctx); e != nil || calls != 1 {
+		t.Fatal("empty restore must remove stale rules")
+	}
+	r := Rule{Protocol: "tcp+udp", ListenIP: "0.0.0.0", ListenPort: 20012, TargetIP: "192.0.2.3", TargetPort: 20001, Enabled: true}
+	r, e = s.Create(ctx, r)
+	if e != nil {
+		t.Fatal(e)
+	}
+	dup := r
+	dup.Protocol = "udp"
+	if _, e = s.Create(ctx, dup); !errors.Is(e, ErrConflict) {
+		t.Fatal(e)
+	}
+	if e = s.CheckCandidate(ctx, []byte(`[{"id":1,"type":"socks","port":20012}]`)); !errors.Is(e, ErrConflict) {
+		t.Fatal(e)
+	}
+	if !errors.Is(SystemGuard(20012, "unused")([]Rule{r}), ErrConflict) {
+		t.Fatal("management port not reserved")
+	}
+	bad = true
+	if s.Delete(ctx, r.ID) == nil || s.SetEnabled(ctx, r.ID, false) == nil {
+		t.Fatal("accepted nft failure")
+	}
+	r.TargetPort++
+	if _, e = s.Update(ctx, r); e == nil {
+		t.Fatal("accepted update")
+	}
+	rs, e := s.List(ctx)
+	if e != nil || len(rs) != 1 || !rs[0].Enabled || rs[0].TargetPort != 20001 {
+		t.Fatal(rs, e)
+	}
+	if s.Restore(ctx) == nil || s.Ready() {
+		t.Fatal("false readiness")
+	}
+	bad = false
+	if s.Restore(ctx) != nil || !s.Ready() {
+		t.Fatal("failed recovery")
+	}
+}

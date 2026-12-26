@@ -103,6 +103,7 @@ internal/firewall/rules.go
 internal/firewall/testdata/gen_nft.golden
 internal/forward/forward.go
 internal/forward/forward_test.go
+internal/forward/guard.go
 internal/fsx/fsx.go
 internal/fsx/fsx_test.go
 internal/fsx/lock.go
@@ -282,10 +283,14 @@ sbx.sh
 scripts/artifact_check.sh
 scripts/build-release.sh
 scripts/dist-manifest.txt
+scripts/fullinstall_remote.sh
 scripts/gen-province-cidr.py
 scripts/gen-ruleset-catalog.py
 scripts/public-source.txt
+scripts/release-vm/bootstrap.sh
+scripts/release-vm/run.sh
 scripts/test_gen_province_cidr.py
+scripts/verify-dist.sh
 tests/access_ui_test.js
 tests/checksum_flow_test.sh
 tests/commit_flow_test.sh
@@ -298,5 +303,6 @@ tests/panel_layout_fixture.js
 tests/panel_ui_test.js
 tests/sbx_root_isolation_test.sh
 tests/sbx_sensitive_modes_test.sh
+tests/upgrade_probe_test.sh
 tests/upgrade_recovery_test.sh
 tests/upgrade_transaction_test.sh

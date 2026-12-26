@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 )
 
 type Rule struct {
@@ -36,8 +38,11 @@ type NftApplyFunc func(context.Context, string) error
 func (f NftApplyFunc) Apply(ctx context.Context, rules []Rule) error { return f(ctx, RenderNFT(rules)) }
 
 type Store struct {
-	db    *sql.DB
-	apply Applier
+	mu          sync.Mutex
+	unavailable atomic.Bool
+	Guard       func([]Rule) error
+	db          *sql.DB
+	apply       Applier
 }
 
 func New(db *sql.DB, apply Applier) (*Store, error) {
@@ -58,7 +63,7 @@ func Validate(r Rule) error {
 	}
 	a := net.ParseIP(r.ListenIP)
 	b := net.ParseIP(r.TargetIP)
-	if a == nil || b == nil {
+	if a == nil || b == nil || b.IsUnspecified() || b.IsMulticast() {
 		return fmt.Errorf("%w: ip", ErrInvalid)
 	}
 	if (a.To4() != nil) != (b.To4() != nil) {
@@ -66,13 +71,19 @@ func Validate(r Rule) error {
 	}
 	return nil
 }
-func (s *Store) List(ctx context.Context) ([]Rule, error) {
-	rows, e := s.db.QueryContext(ctx, `SELECT id,name,protocol,listen_ip,listen_port,target_ip,target_port,enabled FROM sbx_forward ORDER BY id`)
+
+type reader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func (s *Store) List(ctx context.Context) ([]Rule, error) { return list(ctx, s.db) }
+func list(ctx context.Context, q reader) ([]Rule, error) {
+	rows, e := q.QueryContext(ctx, `SELECT id,name,protocol,listen_ip,listen_port,target_ip,target_port,enabled FROM sbx_forward ORDER BY id`)
 	if e != nil {
 		return nil, e
 	}
 	defer rows.Close()
-	var out []Rule
+	out := []Rule{}
 	for rows.Next() {
 		var r Rule
 		var en int
@@ -84,140 +95,147 @@ func (s *Store) List(ctx context.Context) ([]Rule, error) {
 	}
 	return out, rows.Err()
 }
+
 func conflict(a, b Rule) bool {
-	if a.Protocol != b.Protocol || a.ListenPort != b.ListenPort {
+	if a.ListenPort != b.ListenPort || (a.Protocol != b.Protocol && a.Protocol != "tcp+udp" && b.Protocol != "tcp+udp") {
 		return false
 	}
-	return a.ListenIP == b.ListenIP || a.ListenIP == "0.0.0.0" || a.ListenIP == "::" || b.ListenIP == "0.0.0.0" || b.ListenIP == "::"
+	x, y := net.ParseIP(a.ListenIP), net.ParseIP(b.ListenIP)
+	return (x.To4() == nil) == (y.To4() == nil) && (x.Equal(y) || x.IsUnspecified() || y.IsUnspecified())
 }
-func (s *Store) Create(ctx context.Context, r Rule) (Rule, error) {
-	if e := Validate(r); e != nil {
-		return r, e
-	}
-	rs, e := s.List(ctx)
-	if e != nil {
-		return r, e
-	}
-	for _, x := range rs {
-		if x.Enabled && conflict(r, x) {
-			return r, ErrConflict
+func (s *Store) applyRules(ctx context.Context, rs []Rule) error {
+	for i, r := range rs {
+		if !r.Enabled {
+			continue
 		}
-	}
-	res, e := s.db.ExecContext(ctx, `INSERT INTO sbx_forward(name,protocol,listen_ip,listen_port,target_ip,target_port,enabled) VALUES(?,?,?,?,?,?,?)`, r.Name, strings.ToLower(r.Protocol), r.ListenIP, r.ListenPort, r.TargetIP, r.TargetPort, boolInt(r.Enabled))
-	if e != nil {
-		return r, e
-	}
-	r.ID, e = res.LastInsertId()
-	if e == nil {
-		e = s.refresh(ctx)
-	}
-	return r, e
-}
-func boolInt(v bool) int {
-	if v {
-		return 1
-	}
-	return 0
-}
-func (s *Store) refresh(ctx context.Context) error {
-	if s.apply == nil {
-		return nil
-	}
-	rs, e := s.List(ctx)
-	if e != nil {
-		return e
-	}
-	return s.apply.Apply(ctx, rs)
-}
-
-func (s *Store) SetEnabled(ctx context.Context, id int64, on bool) error {
-	tx, e := s.db.BeginTx(ctx, nil)
-	if e != nil {
-		return e
-	}
-	defer tx.Rollback()
-	var r Rule
-	var en int
-	if e = tx.QueryRowContext(ctx, `SELECT id,name,protocol,listen_ip,listen_port,target_ip,target_port,enabled FROM sbx_forward WHERE id=?`, id).Scan(&r.ID, &r.Name, &r.Protocol, &r.ListenIP, &r.ListenPort, &r.TargetIP, &r.TargetPort, &en); e != nil {
-		if e == sql.ErrNoRows {
-			return ErrNotFound
-		}
-		return e
-	}
-	r.Enabled = on
-	if on {
-		var rows *sql.Rows
-		rows, e = tx.QueryContext(ctx, `SELECT protocol,listen_ip,listen_port FROM sbx_forward WHERE enabled=1 AND id<>?`, id)
-		if e != nil {
+		if e := Validate(r); e != nil {
 			return e
 		}
-		for rows.Next() {
-			var p, ip string
-			var port int
-			rows.Scan(&p, &ip, &port)
-			if conflict(r, Rule{Protocol: p, ListenIP: ip, ListenPort: port}) {
-				rows.Close()
+		for _, other := range rs[:i] {
+			if other.Enabled && conflict(r, other) {
 				return ErrConflict
 			}
 		}
-		rows.Close()
 	}
-	if _, e = tx.ExecContext(ctx, `UPDATE sbx_forward SET enabled=?,updated_at=unixepoch() WHERE id=?`, boolInt(on), id); e != nil {
-		return e
+	if s.Guard != nil {
+		if e := s.Guard(rs); e != nil {
+			return e
+		}
+	}
+	if s.apply == nil {
+		return nil
+	}
+	c, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	return s.apply.Apply(c, rs)
+}
+func (s *Store) Ready() bool { return !s.unavailable.Load() }
+func (s *Store) Restore(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs, e := s.List(ctx)
+	if e == nil {
+		e = s.applyRules(ctx, rs)
+	}
+	s.unavailable.Store(e != nil)
+	return e
+}
+func (s *Store) change(ctx context.Context, query string, args ...any) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return 0, e
+	}
+	defer tx.Rollback()
+	res, e := tx.ExecContext(ctx, query, args...)
+	if e != nil {
+		return 0, e
+	}
+	n, e := res.RowsAffected()
+	if e != nil {
+		return 0, e
+	}
+	if n == 0 {
+		return 0, ErrNotFound
+	}
+	id, _ := res.LastInsertId()
+	rs, e := list(ctx, tx)
+	if e != nil {
+		return 0, e
+	}
+	if e = s.applyRules(ctx, rs); e != nil {
+		return 0, e
 	}
 	if e = tx.Commit(); e != nil {
-		return e
+		rc, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		old, err := s.List(rc)
+		if err == nil {
+			err = s.applyRules(rc, old)
+		}
+		s.unavailable.Store(err != nil)
+		return 0, errors.Join(e, err)
 	}
-	return s.refresh(ctx)
+	s.unavailable.Store(false)
+	return id, nil
+}
+func (s *Store) Create(ctx context.Context, r Rule) (Rule, error) {
+	if e := Validate(r); e != nil {
+		return Rule{}, e
+	}
+	r.Protocol = strings.ToLower(r.Protocol)
+	id, e := s.change(ctx, `INSERT INTO sbx_forward(name,protocol,listen_ip,listen_port,target_ip,target_port,enabled) VALUES(?,?,?,?,?,?,?)`, r.Name, r.Protocol, r.ListenIP, r.ListenPort, r.TargetIP, r.TargetPort, r.Enabled)
+	r.ID = id
+	return r, e
 }
 func (s *Store) Update(ctx context.Context, r Rule) (Rule, error) {
 	if e := Validate(r); e != nil {
 		return r, e
 	}
-	if _, e := s.db.ExecContext(ctx, `UPDATE sbx_forward SET name=?,protocol=?,listen_ip=?,listen_port=?,target_ip=?,target_port=?,updated_at=unixepoch() WHERE id=?`, r.Name, r.Protocol, r.ListenIP, r.ListenPort, r.TargetIP, r.TargetPort, r.ID); e != nil {
-		return r, e
-	}
-	if e := s.refresh(ctx); e != nil {
-		return r, e
-	}
-	return r, nil
+	r.Protocol = strings.ToLower(r.Protocol)
+	_, e := s.change(ctx, `UPDATE sbx_forward SET name=?,protocol=?,listen_ip=?,listen_port=?,target_ip=?,target_port=?,updated_at=unixepoch() WHERE id=?`, r.Name, r.Protocol, r.ListenIP, r.ListenPort, r.TargetIP, r.TargetPort, r.ID)
+	return r, e
+}
+func (s *Store) Delete(ctx context.Context, id int64) error {
+	_, e := s.change(ctx, `DELETE FROM sbx_forward WHERE id=?`, id)
+	return e
+}
+func (s *Store) SetEnabled(ctx context.Context, id int64, on bool) error {
+	_, e := s.change(ctx, `UPDATE sbx_forward SET enabled=?,updated_at=unixepoch() WHERE id=?`, on, id)
+	return e
 }
 
-func (s *Store) Delete(ctx context.Context, id int64) error {
-	res, e := s.db.ExecContext(ctx, `DELETE FROM sbx_forward WHERE id=?`, id)
-	if e != nil {
-		return e
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
-	}
-	if e = s.refresh(ctx); e != nil {
-		return e
-	}
-	return nil
-}
+// Replace only the two owned tables in the same nft transaction.
 func RenderNFT(rs []Rule) string {
-	var v4, v6 strings.Builder
-	v4.WriteString("table ip sbx_forward {\n chain prerouting { type nat hook prerouting priority dstnat; policy accept;\n")
-	v6.WriteString("table ip6 sbx_forward6 {\n chain prerouting { type nat hook prerouting priority dstnat; policy accept;\n")
-	for _, r := range rs {
-		if !r.Enabled {
-			continue
+	var b strings.Builder
+	for _, family := range []string{"ip", "ip6"} {
+		name := "sbx_forward"
+		if family == "ip6" {
+			name += "6"
 		}
-		b := &v4
-		if net.ParseIP(r.TargetIP).To4() == nil {
-			b = &v6
+		fmt.Fprintf(&b, "add table %s %s\ndelete table %s %s\n", family, name, family, name)
+		var pre, post strings.Builder
+		for _, r := range rs {
+			if !r.Enabled || (net.ParseIP(r.TargetIP).To4() == nil) != (family == "ip6") {
+				continue
+			}
+			dest := net.ParseIP(r.TargetIP).String()
+			if family == "ip6" {
+				dest = "[" + dest + "]"
+			}
+			match := "fib daddr type local"
+			if ip := net.ParseIP(r.ListenIP); !ip.IsUnspecified() {
+				match += " " + family + " daddr " + ip.String()
+			}
+			for _, proto := range strings.Split(strings.ToLower(r.Protocol), "+") {
+				fmt.Fprintf(&pre, " %s %s dport %d counter dnat to %s:%d\n", match, proto, r.ListenPort, dest, r.TargetPort)
+				fmt.Fprintf(&post, " ct status dnat ct original proto-dst %d %s daddr %s %s dport %d counter masquerade\n", r.ListenPort, family, net.ParseIP(r.TargetIP).String(), proto, r.TargetPort)
+			}
 		}
-		protocols := []string{r.Protocol}
-		if r.Protocol == "tcp+udp" {
-			protocols = []string{"tcp", "udp"}
-		}
-		for _, protocol := range protocols {
-			b.WriteString(" " + protocol + " dport " + strconv.Itoa(r.ListenPort) + " dnat to " + r.TargetIP + ":" + strconv.Itoa(r.TargetPort) + "\n")
+		if pre.Len() > 0 {
+			fmt.Fprintf(&b, "table %s %s {\n chain prerouting { type nat hook prerouting priority dstnat; policy accept;\n%s }\n chain postrouting { type nat hook postrouting priority srcnat; policy accept;\n%s }\n}\n", family, name, pre.String(), post.String())
 		}
 	}
-	v4.WriteString(" }\n}\n")
-	v6.WriteString(" }\n}\n")
-	return v4.String() + v6.String()
+	return b.String()
 }

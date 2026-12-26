@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/forward"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (s *Server) SetForwardStore(v *forward.Store) { s.forward = v }
@@ -14,6 +16,18 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 	if s.forward == nil {
 		s.sendJSON(w, r, 503, map[string]string{"error": "forward unavailable"})
 		return
+	}
+	if r.Method != http.MethodGet {
+		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		defer cancel()
+		r = r.WithContext(ctx)
+		lock, e := withNodeFileLock(ctx)
+		if e != nil {
+			s.sendJSON(w, r, 503, map[string]string{"error": "配置正在修改，请稍后重试"})
+			return
+		}
+		defer lock.Close()
+		r.Body = http.MaxBytesReader(w, r.Body, 8192)
 	}
 	p := strings.TrimPrefix(r.URL.Path, "/api/port-forwards")
 	p = strings.Trim(p, "/")
@@ -25,7 +39,7 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 				s.sendJSON(w, r, 500, map[string]string{"error": "list failed"})
 				return
 			}
-			s.sendJSON(w, r, 200, map[string]any{"rules": rows})
+			s.sendJSON(w, r, 200, map[string]any{"rules": rows, "applied": s.forward.Ready()})
 		case http.MethodPost:
 			var x forward.Rule
 			if json.NewDecoder(r.Body).Decode(&x) != nil {
@@ -100,6 +114,10 @@ func (s *Server) forwardError(w http.ResponseWriter, r *http.Request, e error) {
 	}
 	if errors.Is(e, forward.ErrNotFound) {
 		code = 404
+	}
+	if code == 500 {
+		s.sendJSON(w, r, 500, map[string]string{"error": "转发应用失败，请检查 nftables 和内核转发开关"})
+		return
 	}
 	s.sendJSON(w, r, code, map[string]string{"error": e.Error()})
 }

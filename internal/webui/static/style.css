@@ -1045,3 +1045,6 @@ input::placeholder { color: var(--text-3); opacity: 1; }
 .forward-modal input, .forward-modal select { min-height: 46px; padding: 0 14px; border: 1px solid var(--line-2); border-radius: 12px; color: var(--text); background: var(--surface); font-size: 1rem; font-weight: 500; outline: none; }
 .forward-modal input::placeholder { color: var(--text-3); opacity: .7; }
 .forward-modal input:focus, .forward-modal select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent); }
+
+.forward-modal [role=alert]:empty { display:none }
+.forward-modal [role=alert] { color:var(--danger,#c33); font-size:14px; overflow-wrap:anywhere }

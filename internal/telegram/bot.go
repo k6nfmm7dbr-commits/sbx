@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -32,6 +33,7 @@ func New(cfg Config, p Provider) *Bot {
 	if strings.TrimSpace(cfg.Token) == "" {
 		return nil
 	}
+	cfg.AllowedIDs = maps.Clone(cfg.AllowedIDs)
 	return &Bot{cfg: cfg, p: p, client: &http.Client{Timeout: 40 * time.Second}, base: "https://api.telegram.org/bot" + cfg.Token + "/"}
 }
 func (b *Bot) Start(ctx context.Context) {
@@ -99,7 +101,11 @@ func (b *Bot) poll(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			time.Sleep(time.Second)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
 			continue
 		}
 		var us []update
@@ -107,6 +113,9 @@ func (b *Bot) poll(ctx context.Context) {
 			continue
 		}
 		for _, u := range us {
+			if ctx.Err() != nil {
+				return
+			}
 			if u.UpdateID >= off {
 				off = u.UpdateID + 1
 			}
@@ -136,7 +145,12 @@ func (b *Bot) poll(ctx context.Context) {
 				out = "未知命令，请使用 /help"
 			}
 			if len(out) > 3900 {
-				out = out[:3900]
+				if chars := []rune(out); len(chars) > 3900 {
+					out = string(chars[:3900])
+				}
+			}
+			if ctx.Err() != nil {
+				return
 			}
 			_, _ = b.call(ctx, "sendMessage", url.Values{"chat_id": {strconv.FormatInt(u.Message.Chat.ID, 10)}, "text": {out}})
 		}

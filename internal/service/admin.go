@@ -259,6 +259,12 @@ func clear(uninstall bool) int {
 func clearTables(ctx context.Context, uninstall bool, run func(context.Context, ...string) (int, string, string)) error {
 	tables := []string{firewall.NFTTable}
 	if uninstall {
+		for _, f := range [][2]string{{"ip", "sbx_forward"}, {"ip6", "sbx_forward6"}} {
+			rc, _, detail := run(ctx, "nft", "delete", "table", f[0], f[1])
+			if rc != 0 && !firewall.IsMissingMsg(detail) {
+				return fmt.Errorf("%s: %s", f[1], strings.TrimSpace(detail))
+			}
+		}
 		tables = append(tables, policy.PolicyTable, policy.AccessGuardTable)
 	}
 	for _, table := range tables {

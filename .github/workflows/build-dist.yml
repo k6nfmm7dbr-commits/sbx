@@ -3,71 +3,135 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
 permissions:
-  contents: write
+  contents: read
 jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with: {go-version-file: go.mod}
+      - run: |
+          test -z "$(gofmt -l cmd internal)"
+          go vet ./...
+          go test -count=1 ./...
+          go test -race -count=1 ./...
+      - name: UI and data generation
+        run: |
+          node --check internal/webui/static/access.js
+          node --check internal/webui/static/app.js
+          npm ci --prefix tests --ignore-scripts --no-audit --no-fund
+          npm test --prefix tests
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Installer, upgrade transactions and recovery
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y jq ripgrep shellcheck
+          test -x sbx.sh
+          bash -n sbx.sh
+          shellcheck -S warning sbx.sh scripts/*.sh scripts/release-vm/*.sh
+          shellcheck -S warning -e SC2034,SC2319 tests/*.sh
+          test -f tests/upgrade_transaction_test.sh
+          test -f tests/upgrade_recovery_test.sh
+          for suite in tests/*_test.sh; do
+            bash "$suite"
+          done
+      - name: Go vulnerability check
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
+          "$(go env GOPATH)/bin/govulncheck" ./...
+  musl:
+    runs-on: ubuntu-latest
+    container: golang:1.27.5-alpine
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: |
+          apk add --no-cache file bash
+          CGO_ENABLED=0 go test -count=1 ./...
   build:
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.pack.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with: {go-version-file: go.mod}
+      - id: pack
+        run: |
+          bash scripts/build-release.sh dist
+          install -m755 sbx.sh dist/
+          (cd dist && sha256sum sbx.sh > sbx.sh.sha256)
+          bash scripts/artifact_check.sh dist
+          digest=$(bash scripts/verify-dist.sh dist)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: candidate-${{ github.run_id }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+  acceptance:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - goarch: amd64
-            name: amd64
-          - goarch: arm64
-            name: arm64
-          - goarch: arm
-            goarm: '7'
-            name: armv7
-          - goarch: arm
-            goarm: '6'
-            name: armv6
-          - goarch: '386'
-            name: '386'
-          - goarch: s390x
-            name: s390x
-          - goarch: riscv64
-            name: riscv64
-    runs-on: ubuntu-latest
+        init: [systemd, openrc]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          go-version: '1.27.5'
-      - name: Build
-        env:
-          GOARCH: ${{ matrix.goarch }}
-          GOARM: ${{ matrix.goarm }}
+          name: candidate-${{ github.run_id }}
+          path: dist
+      - env:
+          EXPECTED: ${{ needs.build.outputs.digest }}
         run: |
-          mkdir -p out
-          if [ -n "${GOARM:-}" ]; then export GOARM; fi
-          CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" go build -trimpath -ldflags "-s -w" -o "out/sbx-core-linux-${{ matrix.name }}" ./cmd/sbx-core
-      - uses: actions/upload-artifact@v4
-        with:
-          name: core-${{ matrix.name }}
-          path: out/sbx-core-linux-${{ matrix.name }}
+          bash scripts/verify-dist.sh dist "$EXPECTED"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils xorriso
+          bash scripts/release-vm/run.sh "${{ matrix.init }}" dist "$GITHUB_SHA"
   publish:
-    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [regression, musl, build, acceptance]
+    permissions:
+      contents: write
+    concurrency: publish-dist
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          pattern: core-*
-          path: /tmp/dist-build
-          merge-multiple: true
-      - name: Publish dist branch
+          name: candidate-${{ github.run_id }}
+          path: dist
+      - env:
+          EXPECTED: ${{ needs.build.outputs.digest }}
+        run: bash scripts/verify-dist.sh dist "$EXPECTED"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: refs/heads/dist
+          path: target
+      - name: Fast-forward dist only
+        working-directory: target
         run: |
-          set -eu
-          git fetch origin dist:refs/remotes/origin/dist
-          git checkout -B dist origin/dist
-          rm -f sbx-core-linux-*
-          cp /tmp/dist-build/sbx-core-linux-* .
-          git show "$GITHUB_SHA:sbx.sh" > sbx.sh
-          chmod 755 sbx.sh sbx-core-linux-*
-          sha256sum sbx-core-linux-* > SHA256SUMS
-          sha256sum sbx.sh | awk '{print $1 "  sbx.sh"}' > sbx.sh.sha256
-          git config user.name github-actions[bot]
-          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-          git add -A
-          git commit -m "dist: build from ${GITHUB_SHA::7}" || true
-          git push origin HEAD:dist
+          git rm -f -- sbx-core-linux-* SHA256SUMS sbx.sh sbx.sh.sha256
+          install -m755 ../dist/sbx-core-linux-* ../dist/sbx.sh .
+          install -m644 ../dist/SHA256SUMS ../dist/sbx.sh.sha256 .
+          git add -f -- sbx-core-linux-* sbx.sh SHA256SUMS sbx.sh.sha256
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if ! git diff --cached --quiet; then
+            git commit -m "dist: build from $GITHUB_SHA"
+            git fetch --no-tags origin refs/heads/main
+            test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+            git push origin HEAD:refs/heads/dist
+          fi

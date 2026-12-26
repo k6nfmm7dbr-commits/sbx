@@ -1459,11 +1459,56 @@ bindNodeManageUI();
 AccessUI.bind();
 bindCalendar();
 
-/* ---------- 端口转发（模拟 API 契约，节点功能暂不触碰） ---------- */
+/* ---------- 端口转发 ---------- */
 var forwarding = { rows: [] };
-function forwardLoad() { return api('/api/port-forwards', null, true).then(function (v) { forwarding.rows = v.rules || v.port_forwards || []; renderForwards(); }).catch(function (e) { document.getElementById('forward-list').innerHTML = '<p class="hint">加载失败：' + esc(e.message) + '</p>'; }); }
-function renderForwards() { var box=document.getElementById('forward-list'); if (!forwarding.rows.length) { box.innerHTML='<div class="empty-state">暂无转发规则<br><small>添加一条规则开始转发</small></div>'; return; } box.innerHTML=forwarding.rows.map(function(r){ var id=esc(r.id), on=r.enabled!==false; return '<article class="forward-row" data-forward-id="'+id+'"><div class="forward-route"><span class="protocol-badge '+(r.protocol==='udp'?'udp':'tcp')+'">'+esc(String(r.protocol||'tcp').toUpperCase())+'</span><div><b>'+esc(r.listen_host||'0.0.0.0')+':'+esc(r.listen_port)+'</b><span class="forward-arrow">→</span><b>'+esc(r.target_host)+':'+esc(r.target_port)+'</b></div></div><div class="forward-actions"><label class="switch-row compact"><span class="status-text">'+(on?'运行中':'已停用')+'</span><input class="sw-input forward-toggle" type="checkbox" '+(on?'checked':'')+' aria-label="启停规则"><span class="sw"></span></label><button class="btn ghost forward-edit" type="button">编辑</button><button class="btn ghost danger forward-delete" type="button">删除</button></div></article>'; }).join(''); }
-function forwardOpen(r) { document.getElementById('forward-id').value=r?r.id:''; ['protocol','listen-host','listen-port','target-host','target-port'].forEach(function(k){var e=document.getElementById('forward-'+k); if(e)e.value=r?(r[k.replace(/-([a-z])/g,function(_,c){return c.toUpperCase();})]||''):'';}); document.getElementById('forward-form-title').textContent=r?'编辑转发规则':'添加转发规则'; document.getElementById('forward-modal-mask').classList.add('show'); }
-function bindForwarding() { var form=document.getElementById('forward-form'); if(!form)return; document.getElementById('forward-create-open').onclick=function(){forwardOpen()}; document.getElementById('forward-cancel').onclick=function(){document.getElementById('forward-modal-mask').classList.remove('show')}; form.onsubmit=function(e){e.preventDefault();var id=document.getElementById('forward-id').value, body={protocol:document.getElementById('forward-protocol').value,listen_host:'0.0.0.0',listen_port:Number(document.getElementById('forward-listen-port').value),target_host:document.getElementById('forward-target-host').value,target_port:Number(document.getElementById('forward-target-port').value)}; fetch('/api/port-forwards'+(id?'/'+encodeURIComponent(id):''),{method:id?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(r){if(!r.ok)throw Error('保存失败');return r.json()}).then(function(){document.getElementById('forward-modal-mask').classList.remove('show');forwardLoad();toast('规则已保存')}).catch(function(x){toast(x.message)});}; document.getElementById('forward-list').onclick=function(e){var row=e.target.closest('[data-forward-id]');if(!row)return;var id=row.dataset.forwardId,r=forwarding.rows.find(function(x){return String(x.id)===id});if(e.target.closest('.forward-edit'))return forwardOpen(r);if(e.target.closest('.forward-delete')){if(!window.confirm('确定删除这条端口转发规则？'))return;fetch('/api/port-forwards/'+encodeURIComponent(id),{method:'DELETE'}).then(forwardLoad);return;}if(e.target.closest('.forward-toggle')){fetch('/api/port-forwards/'+encodeURIComponent(id)+'/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:e.target.checked})}).then(forwardLoad);}}; }
-
+function forwardLoad() { return api('/api/port-forwards', null, true).then(function (v) { forwarding.applied=v.applied!==false;forwarding.rows = v.rules || v.port_forwards || []; renderForwards(); }).catch(function (e) { document.getElementById('forward-list').innerHTML = '<p class="hint">加载失败：' + esc(e.message) + '</p>'; }); }
+function renderForwards() { var box=document.getElementById('forward-list'); if (!forwarding.rows.length && !forwarding.applied) {box.textContent='转发规则同步失败，内核状态待核对';return;} if (!forwarding.rows.length) { box.innerHTML='<div class="empty-state">暂无转发规则<br><small>添加一条规则开始转发</small></div>'; return; } box.innerHTML=forwarding.rows.map(function(r){ var id=esc(r.id), on=r.enabled!==false; return '<article class="forward-row" data-forward-id="'+id+'"><div class="forward-route"><span class="protocol-badge '+(r.protocol==='udp'?'udp':'tcp')+'">'+esc(String(r.protocol||'tcp').toUpperCase())+'</span><div><b>'+esc(r.listen_host||'0.0.0.0')+':'+esc(r.listen_port)+'</b><span class="forward-arrow">→</span><b>'+esc(r.target_host)+':'+esc(r.target_port)+'</b></div></div><div class="forward-actions"><label class="switch-row compact"><span class="status-text">'+(forwarding.applied===false?'同步失败':on?'已启用':'已停用')+'</span><input class="sw-input forward-toggle" type="checkbox" '+(on?'checked':'')+' aria-label="启停规则"><span class="sw"></span></label><button class="btn ghost forward-edit" type="button">编辑</button><button class="btn ghost danger forward-delete" type="button">删除</button></div></article>'; }).join(''); }
+function forwardOpen(r) {
+  const form = document.getElementById('forward-form');
+  form.reset();
+  form.querySelector('[role=alert]').textContent = '';
+  document.getElementById('forward-id').value = r ? r.id : '';
+  for (const key of ['protocol','listen_port','target_host','target_port']) {
+    document.getElementById('forward-'+key.replace('_','-')).value = r ? r[key] : key === 'protocol' ? 'tcp+udp' : '';
+  }
+  document.getElementById('forward-form-title').textContent = r ? '编辑转发规则' : '添加转发规则';
+  document.getElementById('forward-modal-mask').classList.add('show');
+}
+async function forwardWrite(path, method, body) {
+  const res = await fetch('/api/port-forwards'+path, {method, headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if (!res.ok) {
+    const reason = await res.json().catch(()=>({}));
+    const messages = {400:'请检查协议、IP、端口及系统转发开关',401:'登录已过期，请重新登录',403:'请求来源校验失败',404:'规则或接口不存在，请刷新',409:'端口已占用或与面板、节点、已有转发冲突',500:'转发规则应用失败，请检查 nftables'};
+    throw Error((messages[res.status] || reason.error || '请求失败')+'（HTTP '+res.status+'）');
+  }
+}
+function bindForwarding() {
+  const form=document.getElementById('forward-form'); if(!form)return;
+  const close=()=>document.getElementById('forward-modal-mask').classList.remove('show');
+  const error=document.createElement('div');error.setAttribute('role','alert');
+  form.querySelector('.typed-confirm-actions').before(error);
+  document.getElementById('forward-create-open').onclick=()=>forwardOpen();
+  document.getElementById('forward-cancel').onclick=close;
+  form.onsubmit=async function(e){
+    e.preventDefault();const btn=form.querySelector('[type=submit]');if(btn.disabled)return;
+    const read=k=>document.getElementById('forward-'+k).value.trim();
+    const id=read('id'), prev=forwarding.rows.find(x=>String(x.id)===id), host=read('target-host');
+    const bind=prev && !['0.0.0.0','::'].includes(prev.listen_host) ? prev.listen_host : host.includes(':') ? '::' : '0.0.0.0';
+    const body={name:prev?.name || '',protocol:read('protocol'),listen_host:bind,listen_port:Number(read('listen-port')),target_host:host,target_port:Number(read('target-port'))};
+    error.textContent='';btn.disabled=true;
+    try {await forwardWrite(id?'/'+id:'',id?'PUT':'POST',body);close();await forwardLoad();toast('规则已保存');}
+    catch(ex){error.textContent=ex.message;}finally{btn.disabled=false;}
+  };
+  document.getElementById('forward-list').onclick=async function(e){
+    const row=e.target.closest('[data-forward-id]');if(!row)return;
+    const id=row.dataset.forwardId,rule=forwarding.rows.find(x=>String(x.id)===id);
+    if(e.target.closest('.forward-edit'))return forwardOpen(rule);
+    try{
+      if(e.target.closest('.forward-delete')){if(!window.confirm('确定删除这条端口转发规则？'))return;await forwardWrite('/'+id,'DELETE');}
+      else if(e.target.closest('.forward-toggle'))await forwardWrite('/'+id+'/toggle','POST',{enabled:e.target.checked});
+      else return;
+    }catch(ex){toast(ex.message);}
+    await forwardLoad();
+  };
+}
 bindForwarding();

@@ -646,8 +646,26 @@ async function slowPolling() {
 }
 
 (async () => {
-  for (const test of [homePolling, slowPolling, shareDrawer, shareDownload, statisticalDay, policyNumbers, nodeOutboundDNS, staleNodeEditorSave, onlineIPDrawer, connectionCountStatus]) {
+  for (const test of [forwardSave, homePolling, slowPolling, shareDrawer, shareDownload, statisticalDay, policyNumbers, nodeOutboundDNS, staleNodeEditorSave, onlineIPDrawer, connectionCountStatus]) {
     await test();
     console.log('✓ ' + test.name);
   }
 })().catch(e => { console.error(e); process.exitCode = 1; });
+
+async function forwardSave(){
+  let data,fail=true;
+  const h=panel('forwarding',(u,o)=>{
+    if(u.pathname!='/api/port-forwards')return;
+    if(o.method==='POST'){data=JSON.parse(o.body);return fail?reply({error:'port'},400):reply(data);}
+    return reply({rules:data?[{...data,id:1,enabled:true}]:[]});
+  });
+  try {
+    await tick();h.el('forward-create-open').click();
+    const set=(k,v)=>h.el('forward-'+k).value=v;
+    set('target-host','198.18.0.6'); set('listen-port',20001);set('target-port',15656);
+    const submit=()=>h.query('#forward-form [type=submit]').click();submit();await tick();
+    assert.match(h.query('#forward-form [role=alert]').textContent,/HTTP 400/);
+    fail=false;submit();await tick();assert.equal(data.protocol,'tcp+udp');assert.equal(data.listen_port,20001);
+    h.query('.forward-edit').click();assert.equal(h.el('forward-target-host').value,'198.18.0.6');
+  }finally{h.window.close();}
+}

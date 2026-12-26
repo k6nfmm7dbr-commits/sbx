@@ -47,70 +47,6 @@ func validDailyScope(scope string) bool {
 
 // handleAPI 处理 /api/* 路由（统一鉴权）。
 func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, route string) {
-	if route == "/api/telegram/config" {
-		if !s.authorized(r) {
-			s.sendJSON(w, r, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-			return
-		}
-		if r.Method == http.MethodGet {
-			v, err := config.TelegramSettingsView()
-			if err != nil {
-				s.sendJSON(w, r, 500, map[string]string{"error": err.Error()})
-				return
-			}
-			s.sendJSON(w, r, 200, v)
-			return
-		}
-		if r.Method != http.MethodPut {
-			s.sendJSON(w, r, 405, map[string]string{"error": "method not allowed"})
-			return
-		}
-		var in struct {
-			Token      string  `json:"token"`
-			AllowedIDs []int64 `json:"allowed_ids"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
-			s.sendJSON(w, r, 400, map[string]string{"error": "invalid json"})
-			return
-		}
-		if err := config.SetTelegram(in.Token, in.AllowedIDs); err != nil {
-			s.sendJSON(w, r, 400, map[string]string{"error": err.Error()})
-			return
-		}
-		if v, err := config.TelegramSettingsView(); err == nil {
-			s.cfg.TelegramAllowedIDs = map[int64]struct{}{}
-			for _, id := range v.AllowedIDs {
-				s.cfg.TelegramAllowedIDs[id] = struct{}{}
-			}
-			if in.Token != "" {
-				s.cfg.TelegramBotToken = in.Token
-			}
-		}
-		s.sendJSON(w, r, 200, map[string]any{"ok": true, "token_configured": strings.TrimSpace(in.Token) != ""})
-		return
-	}
-	if route == "/api/telegram/test" {
-		if !s.authorized(r) || r.Method != http.MethodPost {
-			s.sendJSON(w, r, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-			return
-		}
-		if s.cfg.TelegramBotToken == "" {
-			s.sendJSON(w, r, http.StatusBadRequest, map[string]string{"error": "Token 未配置"})
-			return
-		}
-		resp, err := http.Get("https://api.telegram.org/bot" + s.cfg.TelegramBotToken + "/getMe")
-		if err != nil {
-			s.sendJSON(w, r, 502, map[string]string{"error": "Telegram 连接失败"})
-			return
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			s.sendJSON(w, r, 502, map[string]string{"error": "Telegram Token 无效或连接失败"})
-			return
-		}
-		s.sendJSON(w, r, 200, map[string]any{"ok": true})
-		return
-	}
 	if route == "/api/telegram/status" {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			s.sendJSON(w, r, http.StatusNotFound, map[string]string{"error": "not found"})
@@ -132,20 +68,37 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, route string)
 				resp["sample_age_s"] = time.Now().Unix() - st.LastOK
 			}
 		}
+		// Explicitly project statistics, never serve generic administration payloads.
+		if s.db != nil && s.db.DB != nil && r.URL.Query().Get("stats") == "1" {
+			sum, err := traffic.BuildSummary(s.cfg, s.db.DB, s.src)
+			if err != nil {
+				s.sendJSON(w, r, 503, map[string]string{"error": "统计暂不可用"})
+				return
+			}
+			s.attachPolicyToSummary(sum)
+			ns := make([]map[string]any, 0, len(sum.Nodes))
+			for _, n := range sum.Nodes {
+				ns = append(ns, map[string]any{"name": n.Name, "paused": n.Paused})
+			}
+			resp["nodes"] = ns
+			resp["today_total"] = sum.Today.Rx + sum.Today.Tx
+			resp["all_total"] = sum.Total.Rx + sum.Total.Tx
+			resp["rate"] = sum.RateTotal.Rx + sum.RateTotal.Tx
+			resp["up"] = sum.RateTotal.Rx
+			resp["down"] = sum.RateTotal.Tx
+			resp["tcp"] = sum.ConnsTotal
+			resp["udp"] = sum.ConnsUDPTotal
+			if rows, err := traffic.QDaily(s.db.DB, 7, ""); err == nil {
+				resp["days"] = rows
+			}
+		}
 		s.sendJSON(w, r, http.StatusOK, resp)
 		return
 	}
-	if !s.authorized(r) && !(r.Method == http.MethodGet || r.Method == http.MethodHead) {
+	if !s.authorized(r) {
 		s.sendJSON(w, r, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
-	if !s.authorized(r) {
-		if _, ok := s.telegramAuthorized(r); !ok {
-			s.sendJSON(w, r, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-			return
-		}
-	}
-
 	// Origin/Referer 校验只保护已鉴权 API 的状态变更方法；GET/HEAD 轮询、SSE 不受影响。
 	// 默认按 host:port 严格比较；反代改写 Host 的部署需显式配置 trusted_origin。
 	if isUnsafeMethod(r.Method) && !s.originAllowed(r) {
@@ -157,8 +110,55 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, route string)
 		return
 	}
 
+	if route == "/api/telegram/config" {
+		if r.Method == http.MethodGet {
+			v, err := config.TelegramSettingsView()
+			if err != nil {
+				s.sendJSON(w, r, 500, map[string]string{"error": err.Error()})
+				return
+			}
+			s.sendJSON(w, r, 200, v)
+			return
+		}
+		if r.Method != http.MethodPut {
+			s.sendJSON(w, r, 405, map[string]string{"error": "method not allowed"})
+			return
+		}
+		var in struct {
+			Token      string  `json:"token"`
+			AllowedIDs []int64 `json:"allowed_ids"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
+			s.sendJSON(w, r, 400, map[string]string{"error": "invalid json"})
+			return
+		}
+		configured, err := s.saveTelegram(in.Token, in.AllowedIDs)
+		if err != nil {
+			s.sendJSON(w, r, 400, map[string]string{"error": "Telegram 配置保存失败"})
+			return
+		}
+		s.sendJSON(w, r, 200, map[string]any{"ok": true, "token_configured": configured})
+		return
+	}
+	if route == "/api/telegram/test" {
+		if r.Method != http.MethodPost {
+			s.sendJSON(w, r, 405, map[string]string{"error": "method not allowed"})
+			return
+		}
+		token := s.telegramConfig().token
+		if token == "" {
+			s.sendJSON(w, r, 400, map[string]string{"error": "Token 未配置"})
+			return
+		}
+		if !checkTelegram(r.Context(), token) {
+			s.sendJSON(w, r, 502, map[string]string{"error": "Telegram Token 无效或连接失败"})
+			return
+		}
+		s.sendJSON(w, r, 200, map[string]bool{"ok": true})
+		return
+	}
 	// Port forwarding is handled before legacy node routes for all CRUD methods.
-	if strings.HasPrefix(route, "/api/port-forwards") {
+	if route == "/api/port-forwards" || strings.HasPrefix(route, "/api/port-forwards/") {
 		s.handleForward(w, r)
 		return
 	}

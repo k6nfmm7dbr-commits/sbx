@@ -1,10 +1,11 @@
 package config
 
 import (
-	"encoding/json"
 	"fmt"
-	"github.com/k6nfmm7dbr-commits/sbx/internal/fsx"
 	"strings"
+	"sync"
+
+	"github.com/k6nfmm7dbr-commits/sbx/internal/fsx"
 )
 
 // TelegramSettings is the panel-safe Telegram configuration view.
@@ -25,31 +26,43 @@ func TelegramSettingsView() (TelegramSettings, error) {
 	return TelegramSettings{TokenConfigured: c.TelegramBotToken != "", AllowedIDs: ids}, nil
 }
 func SetTelegram(token string, ids []int64) error {
+	_, err := SaveTelegram(token, ids)
+	return err
+}
+
+var telegramWriteMu sync.Mutex
+
+// SaveTelegram returns the effective token from the same transaction, even when unchanged.
+func SaveTelegram(token string, ids []int64) (string, error) {
+	telegramWriteMu.Lock()
+	defer telegramWriteMu.Unlock()
 	c, err := LoadStrict()
 	if err != nil {
-		return fmt.Errorf("拒绝修改配置: %w", err)
+		return "", fmt.Errorf("拒绝修改配置: %w", err)
 	}
-	a := make([]any, 0, len(ids))
 	for _, id := range ids {
 		if id <= 0 {
-			return fmt.Errorf("invalid administrator id")
+			return "", fmt.Errorf("invalid administrator id")
 		}
-		a = append(a, json.Number(fmt.Sprint(id)))
 	}
-	if strings.TrimSpace(token) != "" {
-		c.raw["telegram"] = map[string]any{"bot_token": strings.TrimSpace(token), "allowed_ids": a}
+	raw, _ := c.raw["telegram"].(map[string]any)
+	if raw == nil {
+		raw = map[string]any{}
+		c.raw["telegram"] = raw
+	}
+	token = strings.TrimSpace(token)
+	if token == "" {
+		token = c.TelegramBotToken
 	} else {
-		old := map[string]any{}
-		if v, ok := c.raw["telegram"].(map[string]any); ok {
-			old = v
-		}
-		old["allowed_ids"] = a
-		c.raw["telegram"] = old
+		raw["bot_token"] = token
 	}
+	raw["allowed_ids"] = append([]int64{}, ids...)
 	out, err := fsx.MarshalIndent(c.raw)
 	if err != nil {
-		return err
+		return "", err
 	}
-	out = append(out, '\n')
-	return fsx.WriteFileAtomic(ConfPath(), out, 0600)
+	if err := fsx.WriteFileAtomic(ConfPath(), append(out, '\n'), 0600); err != nil {
+		return "", err
+	}
+	return token, nil
 }

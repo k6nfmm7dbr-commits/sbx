@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -28,7 +29,7 @@ import (
 )
 
 // Serve 启动采集器与面板 HTTP 服务，阻塞直至 SIGINT/SIGTERM。
-// 退出顺序：停止采集器（等待在途事务提交）→ 排空 HTTP → 关闭数据库。
+// 退出顺序：排空 HTTP → 停止采集器（等待在途事务提交） → 关闭数据库。
 //
 // v3.0.3 fail-closed：panel.json 存在但损坏时拒绝启动（绝不带默认值上线）；
 // 「面板对外可达 + 空 token」直接拒绝启动（原为仅告警后继续，存在
@@ -74,6 +75,14 @@ func Serve() int {
 	// 配置平时只在节点增删改时重建，所以升级后若从没动过节点就会一直缺失——
 	// 这里补一次（只在确实缺失时执行，失败降级不影响启动）。
 
+	// 流量日报（可选）：未配置 notify 时 NewManager 返回 nil，不启动任何 goroutine，
+	// 行为与改动前完全一致。构造失败即拒绝启动——推送配错却静默失效，
+	// 会让人误以为日报还在。
+	notifier, nerr := notify.NewManager(cfg, db)
+	if nerr != nil {
+		slog.Error("推送配置无效, 拒绝启动", "err", nerr)
+		return 1
+	}
 	collector := traffic.NewCollector(cfg, db)
 
 	// nftables 是硬依赖：不可用时明确告警（不拒绝启动，见函数注释），
@@ -124,6 +133,11 @@ func Serve() int {
 		return 1
 	}
 
+	defer ln.Close()
+	forwardStore.Guard = forward.SystemGuard(cfg.Port, cfg.NodesFile)
+	if err := forwardStore.Restore(context.Background()); err != nil {
+		slog.Error("转发规则恢复失败", "err", err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -135,14 +149,6 @@ func Serve() int {
 	defer polCancel()
 	go policySvc.Run(polCtx)
 
-	// 流量日报（可选）：未配置 notify 时 NewManager 返回 nil，不启动任何 goroutine，
-	// 行为与改动前完全一致。构造失败即拒绝启动——推送配错却静默失效，
-	// 会让人误以为日报还在。
-	notifier, nerr := notify.NewManager(cfg, db)
-	if nerr != nil {
-		slog.Error("推送配置无效, 拒绝启动", "err", nerr)
-		return 1
-	}
 	var notifierDone <-chan struct{}
 	// 默认 no-op：任何提前 return 的路径都不会泄漏 context（无推送时也成立）。
 	notifyCancel := func() {}
@@ -154,14 +160,29 @@ func Serve() int {
 	}
 
 	// Telegram 机器人仅在配置 bot_token 时启动；只读命令复用既有统计构建器，绝不推送。
-	bot := telegram.New(telegram.Config{Token: cfg.TelegramBotToken, AllowedIDs: cfg.TelegramAllowedIDs}, telegramProvider{cfg: cfg, db: db.DB, src: collector})
-	var botCtx context.Context
+	var botMu sync.Mutex
 	var botCancel context.CancelFunc
-	if bot != nil {
-		botCtx, botCancel = context.WithCancel(context.Background())
-		bot.Start(botCtx)
-		defer func() { botCancel(); bot.Wait() }()
+	var bot *telegram.Bot
+	reload := func(token string, ids map[int64]struct{}) {
+		botMu.Lock()
+		defer botMu.Unlock()
+		if botCancel != nil {
+			botCancel()
+			bot.Wait()
+			botCancel = nil
+		}
+		if ctx.Err() != nil || len(ids) == 0 {
+			return
+		}
+		bot = telegram.New(telegram.Config{Token: token, AllowedIDs: ids}, telegramProvider{cfg: cfg, db: db.DB, src: collector})
+		if bot != nil {
+			var botCtx context.Context
+			botCtx, botCancel = context.WithCancel(ctx)
+			bot.Start(botCtx)
+		}
 	}
+	apiServer.SetTelegramReload(reload)
+	reload(cfg.TelegramBotToken, cfg.TelegramAllowedIDs)
 	defer notifyCancel()
 
 	slog.Info("面板已启动 http://" + addr + "  后端=" + collector.BackendName() +
@@ -183,8 +204,16 @@ func Serve() int {
 		}
 	}
 
-	// 收尾顺序（不可暴力中断）：先停推送与采集并等它们收尾，
-	// 再排空 HTTP，最后关闭数据库。
+	// Stop accepting mutations before shutting down the collectors.
+	stop()
+	hsCtx, hsCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer hsCancel()
+	if err := hs.Shutdown(hsCtx); err != nil {
+		slog.Warn("HTTP 关闭超时", "err", err)
+		_ = hs.Close()
+		exitCode = 1
+	}
+	reload("", nil)
 	if notifierDone != nil {
 		notifyCancel()
 		select {
@@ -206,11 +235,6 @@ func Serve() int {
 		case <-time.After(15 * time.Second):
 			slog.Warn("等待策略服务退出超时，继续收尾")
 		}
-	}
-	hsCtx, hsCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer hsCancel()
-	if err := hs.Shutdown(hsCtx); err != nil {
-		slog.Warn("HTTP 关闭超时", "err", err)
 	}
 	return exitCode
 }

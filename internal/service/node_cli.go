@@ -2,13 +2,17 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/k6nfmm7dbr-commits/sbx/internal/config"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/firewall"
+	"github.com/k6nfmm7dbr-commits/sbx/internal/forward"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/nodes"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/policy"
 )
@@ -30,6 +34,38 @@ func RunNodeCLI(args []string, stdout, stderr io.Writer) int {
 	}
 	command := args[0]
 	switch command {
+	case "port-used":
+		if len(args) != 2 {
+			return cli.Run(args)
+		}
+		// DNAT does not hold a listening socket. Include saved forward rules in panel port changes.
+		port, e := strconv.Atoi(args[1])
+		if e != nil || port < 1 || port > 65535 {
+			return 2
+		}
+		if _, err := os.Stat(cfg.DB); err == nil {
+			uri := url.URL{Scheme: "file", Path: cfg.DB, RawQuery: "mode=ro"}
+			db, e := sql.Open("sqlite", uri.String())
+			if e != nil {
+				return 2
+			}
+			defer db.Close()
+			var exists bool
+			if db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='sbx_forward')").Scan(&exists) != nil {
+				return 2
+			}
+			if exists {
+				if db.QueryRow("SELECT EXISTS(SELECT 1 FROM sbx_forward WHERE enabled=1 AND listen_port=?)", port).Scan(&exists) != nil {
+					return 2
+				}
+				if exists {
+					return 0
+				}
+			}
+		} else if !os.IsNotExist(err) {
+			return 2
+		}
+		return cli.Run(args)
 	case "add", "add-batch", "remove", "remove-batch", "edit", "sync", "rulesets", "commit", "rollback":
 	default:
 		return cli.Run(args)
@@ -88,6 +124,13 @@ func RunNodeCLI(args []string, stdout, stderr io.Writer) int {
 	defer closer()
 	p := policy.New(db.DB, store.AppDir, policy.DefaultPolicyConf(store.AppDir))
 	p.SetNodesFile(cfg.NodesFile)
+	candidate, err := os.ReadFile(store.NodesPath() + ".candidate")
+	if err != nil {
+		return fail(err)
+	}
+	if err = forward.CheckDatabase(ctx, db.DB, candidate); err != nil {
+		return fail(err)
+	}
 	if err = commitManagedCandidate(ctx, store, p); err != nil {
 		return fail(err)
 	}

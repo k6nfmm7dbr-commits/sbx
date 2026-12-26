@@ -1,16 +1,21 @@
 package api
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/k6nfmm7dbr-commits/sbx/internal/config"
 )
 
 // telegramInitDataUser validates Telegram WebApp initData and returns user ID.
@@ -74,13 +79,73 @@ func (s *Server) telegramAuthorized(r *http.Request) (int64, bool) {
 			}
 		}
 	}
-	id, ok := telegramInitDataUser(raw, s.cfg.TelegramBotToken, time.Now())
+	cfg := s.telegramConfig()
+	id, ok := telegramInitDataUser(raw, cfg.token, time.Now())
 	if !ok {
 		return 0, false
 	}
-	_, allowed := s.cfg.TelegramAllowedIDs[id]
+	_, allowed := cfg.ids[id]
 	return id, allowed
 }
 
 // jsonUnmarshal is a variable to keep the verifier easy to unit test without network dependencies.
 var jsonUnmarshal = func(data []byte, v any) error { return json.Unmarshal(data, v) }
+
+type telegramSnapshot struct {
+	token string
+	ids   map[int64]struct{}
+}
+
+func (s *Server) telegramConfig() telegramSnapshot {
+	s.telegramMu.RLock()
+	defer s.telegramMu.RUnlock()
+	if s.telegramState != nil {
+		return *s.telegramState
+	}
+	return telegramSnapshot{s.cfg.TelegramBotToken, s.cfg.TelegramAllowedIDs}
+}
+
+// SetTelegramReload registers a synchronous callback for successful saves.
+// The callback owns its IDs and must not re-enter Telegram configuration methods.
+func (s *Server) SetTelegramReload(fn func(token string, ids map[int64]struct{})) {
+	s.telegramMu.Lock()
+	defer s.telegramMu.Unlock()
+	s.telegramReload = fn
+}
+
+func (s *Server) saveTelegram(token string, ids []int64) (bool, error) {
+	s.telegramMu.Lock()
+	defer s.telegramMu.Unlock()
+	token, err := config.SaveTelegram(token, ids)
+	if err != nil {
+		return false, err
+	}
+	allowed := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		allowed[id] = struct{}{}
+	}
+	s.telegramState = &telegramSnapshot{token, allowed}
+	if s.telegramReload != nil {
+		s.telegramReload(token, maps.Clone(allowed))
+	}
+	return token != "", nil
+}
+
+func checkTelegram(ctx context.Context, token string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.telegram.org/bot"+url.PathEscape(token)+"/getMe", nil)
+	if err != nil {
+		return false
+	}
+	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	var result struct {
+		OK bool `json:"ok"`
+	}
+	return resp.StatusCode == 200 && json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&result) == nil && result.OK
+}

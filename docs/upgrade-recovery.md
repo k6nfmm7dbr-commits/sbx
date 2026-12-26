@@ -19,6 +19,19 @@ sudo sbx --recover-upgrade
 
 `generation` 是候选分发 Git SHA，`source-sha256` 是执行升级脚本的 SHA-256，`sing-box` 和 `sbx-panel` 是快照时的运行状态（`0` / `1`），不是当前状态。`access-recovery=pending` 表示节点访问恢复优先；请按[访问控制恢复文档](access-control.md)处理节点事务，再重试本命令。不要自行删除访问保护文件。若存在独立的 `.sing-box-transaction`，同样需要先处理它。锁正在使用时命令不等待，退出码为 `75`。
 
+## 停服前的检查与健康判定
+
+- Git 查询关闭交互提示，15 秒超时、再给 3 秒终止，失败时仍可通过 GitHub API 查找固定提交。已指定有效 `SBX_DIST_SHA` 时不查询。
+- 升级先用暂存的新内核（不换内核时用现有内核）对当前配置执行 `check -c`。宿主机另由暂存的 `sbx-core node ports` 读取未暂停节点，不依赖 jq；有端口时需要 `ss`（iproute2）。节点解析、查询失败或监听者归属不明都中止升级。已有监听只接受处于运行态的受管服务，PID 必须与 systemd MainPID 或 OpenRC pidfile 一致，并核对 `/proc/<pid>/exe` 与已安装内核。沙箱和 `SBX_NO_SERVICE` 不扫描宿主端口。
+- 服务定义写入、权限设置、注册或重载失败不能算成功。正常安装和升级要求连续三次确认服务状态，并直连 `/readyz`，仅接受 HTTP 200 和顶层布尔值 `ready:true`、`policy_ok:true`。`collector_ok:false` 只提示统计降级。仅恢复旧版时，且 `/readyz` 明确返回 404，才改查 `/healthz`，要求 HTTP 200、`ok:true` 且无策略失败。连接失败、跳转、503 和异常 JSON 不触发兼容降级。
+
+## 失败诊断
+
+在可安全写入的 `/etc/sbx` 中，每次记录创建独立的 `.sbx-failure.XXXXXXXX` 文件（模式 `0600`），文件名见错误提示。只保存 UTC 时间、固定阶段和恢复结果，不保存命令行、响应正文、节点、密码、地址和原始日志。它独立于恢复快照，可在排障后手动清理。目录尚未建立、不可写或进程被强制终止时可能没有诊断；事务状态以 `--upgrade-status` 为准。
+
+- `stage=kernel-check` 或 `node-ports`：检查内核与配置兼容性，或核对节点和监听者；`services`：检查服务定义权限及初始化系统。`health-` 后缀区分服务状态、连接、HTTP 状态、就绪内容和稳定性；`install-` 表示安装路径。
+- `outcome=not-applied` 表示未切换受管文件，`rolled-back` 表示已验证恢复。`inspect-required` 或 `recovery-required` 请保留现场并按上文恢复。`install-incomplete` 表示安装未完成，不代表已有升级快照；先检查服务日志和配置。
+
 ## OpenRC 的共享锁
 
 部分 Alpine/OpenRC 版本会在启动时把 `/run/lock` 设为 `root:uucp`、`0775`。恢复和升级不会在没有 sticky bit 的组可写目录里打开锁。若报「不安全的 SBX 锁目录」，先确认报出的目录是 root 所有的真实 `/run/lock` 目录（不是符号链接），并且没有 SBX 操作正在运行，再执行 `sudo chmod +t /run/lock`。这保留原有组写权限和同一个锁文件；不要删除锁或改用另一个锁绕过检查。OpenRC 重启后可能重新设定目录权限。

@@ -77,6 +77,25 @@ func (c *CLI) runCommand(args []string, lockMutations bool) int {
 		return c.cmdInfo(rest)
 	case "links":
 		return c.cmdLinks(rest)
+	case "ports":
+		if len(rest) != 0 {
+			return c.usageError("用法: ports")
+		}
+		ns, err := LoadToolNodesStrict(c.Store.NodesPath())
+		if err != nil {
+			return c.fail(err.Error())
+		}
+		for _, n := range ns {
+			if paused, _ := n["paused"].(bool); paused {
+				continue
+			}
+			for _, span := range ParsePorts(n) {
+				for p := span[0]; p <= span[1]; p++ {
+					fmt.Fprintln(c.Stdout, p)
+				}
+			}
+		}
+		return exitOK
 	case "port-used":
 		return c.cmdPortUsed(rest)
 	case "set-host":

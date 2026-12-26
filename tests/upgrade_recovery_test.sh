@@ -47,6 +47,17 @@ case "$1" in
   *) exit 99 ;;
 esac
 DRIVER
+# BusyBox timeout forks a detached watchdog that retains fd 9 after the
+# mock command has exited. Keep the real flock (including contention checks),
+# but dispatch these local fixtures synchronously on BusyBox test hosts.
+if [[ $(readlink -f "$(command -v timeout)") == */busybox ]]; then
+  cat > "$T/mock/timeout" <<'MOCK'
+#!/usr/bin/env bash
+[[ $1 == -k && $2 == 5 && ( $3 == 45 || $3 == 120 ) ]] || exit 92
+shift 3
+exec "$@"
+MOCK
+fi
 cat > "$T/mock/sync" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
@@ -88,6 +99,7 @@ cat > "$T/new-core" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
 case "$*" in
+  'node ports') : ;;
   config-migrate)
     printf 'migration\n' >> "$T/events"
     printf 'new\n' > "$SBX_CONF"

@@ -10,7 +10,7 @@
 
 SBX 在一台 Linux 服务器上管理 sing-box。用手机或电脑打开面板，就能添加节点、查看每个节点的用量、限制网速和在线 IP 数量。面板内嵌在 `sbx-core` 中，历史数据保存在本机 SQLite，无需单独部署前端或数据库。
 
-当前版本 **SBX v3.0.31**，默认内核 [sing-box 1.14.9](https://github.com/SagerNet/sing-box/releases/tag/v1.14.9)。升级前请将手工规则和事务管理的配置文件保存为普通文件，符号链接会被拒绝。
+当前版本 **SBX v3.0.32**，默认内核 [sing-box 1.14.9](https://github.com/SagerNet/sing-box/releases/tag/v1.14.9)。升级前请将手工规则和事务管理的配置文件保存为普通文件，符号链接会被拒绝。
 
 ## 快速安装
 

@@ -1218,6 +1218,11 @@ func (s *Server) mutateNodeFiles(ctx context.Context, cli *nodes.CLI, build func
 	if err != nil {
 		return "", "", err
 	}
+	if s.forward != nil {
+		if err := s.forward.CheckCandidate(ctx, nodeData); err != nil {
+			return "", "", err
+		}
+	}
 	if err = s.policy.ApplyNodeFiles(ctx, confPath, nodeData, conf, s.nodeRestart); err != nil {
 		return "", "", err
 	}
