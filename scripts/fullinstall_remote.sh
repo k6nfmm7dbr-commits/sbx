@@ -62,7 +62,9 @@ check() {
   [[ $(sing-box version | awk 'NR==1 {print $3}') == 1.14.9 ]]
   if [[ -e /etc/sbx/.upgrade-transaction ]]; then
     echo 'GATE: upgrade transaction remains' >&2
-    find /etc/sbx/.upgrade-transaction -maxdepth 2 -printf '%y %m %p\n' | sort >&2 || true
+    ls -lad /etc/sbx/.upgrade-transaction >&2 || true
+    ls -la /etc/sbx/.upgrade-transaction >&2 || true
+    find /etc/sbx/.upgrade-transaction -maxdepth 3 -print >&2 || true
     if [[ -f /etc/sbx/.upgrade-transaction/phase ]]; then
       sed -n '1p' /etc/sbx/.upgrade-transaction/phase >&2 || true
     fi
