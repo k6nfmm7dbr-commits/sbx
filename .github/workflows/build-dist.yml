@@ -1,4 +1,4 @@
-name: Build and publish dist
+name: Build and publish Release
 on:
   workflow_dispatch:
   push:
@@ -99,5 +99,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v$(sed -n 's/^APP_VERSION="\([0-9.]*\)"$/\1/p' sbx.sh)"
-          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" --title "$tag" --generate-notes
-          gh release upload "$tag" dist/* --clobber
+          [[ "$tag" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists. Bump APP_VERSION for a new build."
+            exit 1
+          fi
+          gh release create "$tag" dist/* --target "$GITHUB_SHA" --title "$tag" --generate-notes --latest

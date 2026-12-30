@@ -12,6 +12,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     outputs:
+      revision: ${{ steps.pack.outputs.revision }}
       digest: ${{ steps.pack.outputs.digest }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -22,6 +23,7 @@ jobs:
         with: {go-version-file: go.mod}
       - id: pack
         run: |
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           bash scripts/build-release.sh dist
           install -m755 sbx.sh dist/
           (cd dist && sha256sum sbx.sh > sbx.sh.sha256)
@@ -42,11 +44,15 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with: {ref: ${{ inputs.ref }}, persist-credentials: false}
+        with:
+          ref: ${{ needs.build.outputs.revision }}
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with: {name: acceptance-${{ github.run_id }}, path: dist}
+        with:
+          name: acceptance-${{ github.run_id }}
+          path: dist
       - run: |
           bash scripts/verify-dist.sh dist "${{ needs.build.outputs.digest }}"
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils xorriso
-          bash scripts/release-vm/run.sh "${{ matrix.init }}" dist "${{ inputs.ref }}"
+          bash scripts/release-vm/run.sh "${{ matrix.init }}" dist "${{ needs.build.outputs.revision }}"

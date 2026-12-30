@@ -7,7 +7,7 @@
 set -Eeuo pipefail
 
 APP_NAME="SBX"
-APP_VERSION="3.0.33"
+APP_VERSION="3.0.34"
 
 # SBX_ROOT 仅用于测试/沙箱安装（把整套目录挪到前缀下），正常安装留空
 ROOT="${SBX_ROOT:-}"
@@ -864,7 +864,7 @@ install_sbx_core() (
   # Only binary bytes can be mirrored. The official immutable manifest
   # authenticates those bytes, even if a custom mirror serves a rolling URL.
   local base="${SBX_RAW_BASE:-${DIST_ASSET_BASE:-$DIST_BASE}}"
-  curl -q --globoff -L -fsS --retry 6 --retry-all-errors --retry-delay 3 --proto =https -m 60 -o "$tmp/SHA256SUMS" "${base%/}/SHA256SUMS" \
+  curl -q --globoff -L --proto-redir =https -fsS --retry 6 --retry-all-errors --retry-delay 3 --proto =https -m 60 -o "$tmp/SHA256SUMS" "${DIST_ASSET_BASE:-$DIST_BASE}/SHA256SUMS" \
     || die "从固定 Release 下载 SHA256SUMS 失败"
   if [[ -x "$CORE_BIN" ]] && verify_core_checksum "$CORE_BIN" "$tmp/SHA256SUMS" "$name" 2>/dev/null \
      && [[ "$(core_version_of "$CORE_BIN")" == "$APP_VERSION" ]]; then
@@ -2428,26 +2428,17 @@ install_self() {
 # Official release discovery happens exactly once per operation. Never fall back
 # to a rolling download, even when the ref lookup is unavailable.
 resolve_dist_sha() {
-  # Release tags are immutable coordinates; default to the installer version.
-  # A 40-hex SBX_DIST_SHA remains accepted once for legacy dist installations.
-  if [[ "${SBX_DIST_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then printf '%s\n' "$SBX_DIST_SHA"; return 0; fi
-  # Prefer the latest stable Release so older installers cross the migration.
-  local latest
-  latest=$(curl -q --globoff -fsS --proto =https -m 15 "https://api.github.com/repos/$DIST_REPO/releases/latest" 2>/dev/null |
-    sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"(v?[0-9]+(\.[0-9]+)+)".*/\1/p' | head -n1)
-  if [[ "$latest" =~ ^v?[0-9]+(\.[0-9]+)+$ ]]; then
-    printf '%s\n' "$latest"; return 0
+  local response latest
+  # Explicit historical pins only. Never silently switch channels.
+  if [[ -n "${SBX_DIST_SHA:-}" ]]; then
+    [[ "$SBX_DIST_SHA" =~ ^[0-9a-f]{40}$ ]] || return 1
+    printf '%s\n' "$SBX_DIST_SHA"; return 0
   fi
-  # Fallback for the first migration from a pre-Release installation.
-  if curl -q --globoff -fsS --proto =https -m 15 "https://api.github.com/repos/$DIST_REPO/releases/tags/v$APP_VERSION" >/dev/null 2>&1; then
-    printf 'v%s\n' "$APP_VERSION"; return 0
-  fi
-  if command -v git >/dev/null 2>&1; then
-    local legacy
-    legacy=$(GIT_TERMINAL_PROMPT=0 timeout -k 3 15 git ls-remote "https://github.com/$DIST_REPO.git" refs/heads/dist 2>/dev/null | awk '$2=="refs/heads/dist" {print $1}')
-    [[ "$legacy" =~ ^[0-9a-f]{40}$ ]] && printf '%s\n' "$legacy" && return 0
-  fi
-  return 1
+  response=$(curl -q --globoff -fsS --retry 2 --proto =https -m 15 "https://api.github.com/repos/$DIST_REPO/releases/latest") || return 1
+  latest=$(sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"(v[0-9]+(\.[0-9]+){2})".*/\1/p' <<< "$response")
+  [[ "$latest" =~ ^v[0-9]{1,9}(\.[0-9]{1,9}){2}$ ]] || return 1
+  sb_version_ge "$latest" "$APP_VERSION" || return 1
+  printf '%s\n' "$latest"
 }
 set_dist_pin() {
   local pin="$1"
@@ -2468,14 +2459,15 @@ fetch_dist_script() { # <private staging directory> [independent candidate ancho
     info "从 GitHub Release $DIST_TAG 拉取安装器..."
     script_url="$DIST_ASSET_BASE/sbx.sh"; sums_url="$DIST_ASSET_BASE/sbx.sh.sha256"
   fi
-  curl -q --globoff -L -fsS --retry 4 --retry-all-errors --retry-delay 2 --proto =https -m 60 -o "$dir/sbx.sh" "$script_url" || die "无法下载 Release 安装器"
-  curl -q --globoff -L -fsS --retry 4 --retry-all-errors --retry-delay 2 --proto =https -m 60 -o "$dir/sbx.sh.sha256" "$sums_url" || die "无法下载安装器校验和"
+  curl -q --globoff -L --proto-redir =https -fsS --retry 4 --retry-all-errors --retry-delay 2 --proto =https -m 60 -o "$dir/sbx.sh" "$script_url" || die "无法下载 Release 安装器"
+  curl -q --globoff -L --proto-redir =https -fsS --retry 4 --retry-all-errors --retry-delay 2 --proto =https -m 60 -o "$dir/sbx.sh.sha256" "$sums_url" || die "无法下载安装器校验和"
   count=$(awk '$2=="sbx.sh" {c++} END {print c+0}' "$dir/sbx.sh.sha256")
   want=$(awk '$2=="sbx.sh" {print $1}' "$dir/sbx.sh.sha256")
   if [[ "$count" != 1 ]] || ! verify_remote_script "$dir/sbx.sh" "$want" "Release sbx.sh.sha256"; then die "分发脚本校验失败，未改动现有安装"; fi
   if [[ -n "$anchor" ]]; then verify_remote_script "$dir/sbx.sh" "$anchor" "候选脚本显式哈希" || die "候选脚本不匹配显式哈希，未改动现有安装"; fi
   if ! bash -n "$dir/sbx.sh" || ! [[ "$(remote_version "$dir/sbx.sh")" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then die "分发脚本语法或版本标记无效，未改动现有安装"; fi
   grep -Eq 'DIST_PROTOCOL="sbx-(release|dist)-v1"' "$dir/sbx.sh" || die "Release 安装器协议不受支持"
+  [[ -z "$DIST_TAG" || "$DIST_TAG" == "v$(remote_version "$dir/sbx.sh")" ]] || die "Release 标签与安装器版本不一致"
   DIST_SCRIPT_SHA="${want,,}"
 }
 remote_version() {  # 从下载的脚本里提取 APP_VERSION
@@ -2904,7 +2896,7 @@ upgrade_snapshot() (
   done
   printf 'sing-box=%s\nsbx-panel=%s\n' "$UPGRADE_SB_ACTIVE" "$UPGRADE_PANEL_ACTIVE" > "$UPGRADE_DIR/services" &&
     printf '%s %s\n' "$UPGRADE_MODE" "$UPGRADE_RUNTIME" > "$UPGRADE_DIR/context" &&
-    printf '%s\n' "$DIST_SHA" > "$UPGRADE_DIR/generation" &&
+    printf '%s\n' "${DIST_TAG:-$DIST_SHA}" > "$UPGRADE_DIR/generation" &&
     printf '%s\n' "$UPGRADE_SOURCE" > "$UPGRADE_DIR/source"
 )
 
@@ -2964,7 +2956,7 @@ upgrade_bundle() {
   if [[ "$UPGRADE_RUNTIME" == 0 && "$UPGRADE_SB_ACTIVE$UPGRADE_PANEL_ACTIVE" != 00 ]]; then return 1; fi
   if [[ "$UPGRADE_MODE" == none && "$UPGRADE_RUNTIME" != 0 ]]; then return 1; fi
   read -r UPGRADE_GENERATION < "$UPGRADE_DIR/generation" || return 1
-  [[ "$UPGRADE_GENERATION" =~ ^[0-9a-f]{40}$ ]] &&
+  [[ "$UPGRADE_GENERATION" =~ ^[0-9a-f]{40}$ || "$UPGRADE_GENERATION" =~ ^v[0-9]{1,9}(\.[0-9]{1,9}){2}$ ]] &&
     printf '%s\n' "$UPGRADE_GENERATION" | cmp -s -- "$UPGRADE_DIR/generation" - || return 1
   read -r UPGRADE_SOURCE < "$UPGRADE_DIR/source" || return 1
   [[ "$UPGRADE_SOURCE" =~ ^[0-9a-f]{64}$ ]] &&
@@ -3072,10 +3064,7 @@ upgrade_cleanup() (
   done
   upgrade_flush "$UPGRADE_DISCARD" && rm -f -- "$UPGRADE_DISCARD/phase" &&
     rmdir -- "$UPGRADE_DISCARD" && upgrade_flush "$APP_DIR"
-  # Some init/service failure paths leave the published journal mountpoint
-  # empty after the discard tombstone is removed. Remove only that verified
-  # empty directory; never recursively delete an unvalidated transaction.
-  [[ ! -d "$UPGRADE_DIR" ]] || rmdir -- "$UPGRADE_DIR"
+
 )
 
 upgrade_restore_path() {
@@ -3269,15 +3258,13 @@ upgrade_exit() {
       err "升级失败；已恢复原文件并验证升级前的服务状态"
       UPGRADE_STATE=rolled-back
       upgrade_cleanup || warn "无法清除升级备份：$UPGRADE_DIR 或 $UPGRADE_DISCARD"
-      [[ ! -d "$UPGRADE_DIR" ]] || rmdir -- "$UPGRADE_DIR" || warn "无法移除空升级目录：$UPGRADE_DIR"
     else
       outcome="recovery-required"
       err "升级失败，且无法确认回滚完成；保留备份：$UPGRADE_DIR"
     fi
   else
     upgrade_cleanup || warn "无法清除升级工作目录：$UPGRADE_DIR 或 $UPGRADE_DISCARD"
-    [[ ! -d "$UPGRADE_DIR" ]] || rmdir -- "$UPGRADE_DIR" || warn "无法移除空升级目录：$UPGRADE_DIR"
-    if [[ "$rc" == 0 && "$UPGRADE_STATE" == committed ]]; then ok "升级完成 → v$APP_VERSION ($DIST_SHA)"; fi
+    if [[ "$rc" == 0 && "$UPGRADE_STATE" == committed ]]; then ok "升级完成 → v$APP_VERSION (${DIST_TAG:-$DIST_SHA})"; fi
   fi
   if [[ "$rc" != 0 ]]; then record_failure "$FAIL_STAGE" "$outcome" || warn "未能保存诊断"; fi
   exit "$rc"
@@ -3350,7 +3337,7 @@ apply_update() {
   stage_upgrade_binaries
   if [[ "$force" != --force && ! -f "$UPGRADE_DIR/stage/sing-box" ]] \
      && cmp -s -- "${BASH_SOURCE[0]}" "$SELF_PATH" && cmp -s -- "$UPGRADE_DIR/stage/sbx-core" "$CORE_BIN"; then
-    ok "安装器和后端已是固定分发提交 $DIST_SHA 的版本，无需升级"
+    ok "安装器和后端已是${DIST_TAG:-$DIST_SHA} 的版本，无需升级"
     return 0
   fi
   FAIL_STAGE=dependencies

@@ -18,17 +18,6 @@ sed -e 's/^require_root().*/require_root() { :; }/' \
 cp "$tmp/invoker" "$tmp/dist/sbx.sh"
 printf '\n# release candidate\n' >> "$tmp/dist/sbx.sh"
 cp "$tmp/dist/sbx.sh" "$tmp/candidate"
-cat > "$tmp/bin/git" <<'MOCK'
-#!/usr/bin/env bash
-printf 'lookup %s\n' "$*" >> "$MOCK_TMP/calls"
-[[ "$*" == 'ls-remote https://github.com/k6nfmm7dbr-commits/sbx.git refs/heads/dist' ]] || exit 98
-[[ "$MOCK_FAIL" != lookup ]] || exit 2
-if [[ $(rg -c '^lookup ' "$MOCK_TMP/calls") == 1 ]]; then
-  printf '%s\trefs/heads/dist\n' "$MOCK_PIN"
-else
-  printf '%040d\trefs/heads/dist\n' 2
-fi
-MOCK
 cat > "$tmp/bin/curl" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
@@ -49,7 +38,10 @@ if [[ "$url" == http://127.0.0.1:9090/healthz || "$url" == http://127.0.0.1:9090
   exit 0
 fi
 case "$url" in
-  "https://raw.githubusercontent.com/k6nfmm7dbr-commits/sbx/$MOCK_PIN/"*|https://mirror.invalid/bin/sbx-core-linux-amd64)
+  https://api.github.com/repos/k6nfmm7dbr-commits/sbx/releases/latest)
+    [[ $MOCK_FAIL != lookup ]] || exit 22
+    echo '{"tag_name":"v3.0.34"}'; exit 0 ;;
+  https://github.com/k6nfmm7dbr-commits/sbx/releases/download/v3.0.34/*|"https://raw.githubusercontent.com/k6nfmm7dbr-commits/sbx/$MOCK_PIN/"*|https://mirror.invalid/bin/sbx-core-linux-amd64)
     for ((i=0; i<${#args[@]}; i++)); do
       if [[ ${args[i]} == -o ]]; then cp -- "$MOCK_TMP/dist/${url##*/}" "${args[i+1]}"; exit; fi
     done ;;
@@ -137,7 +129,7 @@ set -euo pipefail
 # Fixture identity (old/new differs only in this line).
 new=1
 if [[ "$1" == version ]]; then
-  echo 'sbx-core v3.0.33'
+  echo 'sbx-core v3.0.34'
   exit 0
 fi
 printf 'core %s %s\n' "$new" "$*" >> "$MOCK_TMP/calls"
@@ -246,8 +238,8 @@ cmp "$app/sbx.sh" "$tmp/candidate"
 cmp "$bin/sbx-core" "$tmp/dist/sbx-core-linux-amd64"
 file_is "$app/traffic.db" old-db
 file_is "$app/custom-nodes.json" new-nodes
-[[ $(rg -c '^lookup ' "$tmp/calls") == 1 ]]
-[[ $(rg -c "^curl .+/$MOCK_PIN/" "$tmp/calls") == 3 ]]
+[[ $(rg -c '/releases/latest$' "$tmp/calls") == 1 ]]
+[[ $(rg -c "^curl .+/releases/download/v3[.]0[.]34/" "$tmp/calls") == 3 ]]
 [[ $(rg -c '^curl https://mirror.invalid/bin/sbx-core-linux-amd64$' "$tmp/calls") == 1 ]]
 ! rg -q 'service sbx-firewall stop|unexpected rc-update' "$tmp/calls"
 [[ ! -e "$app/.upgrade-transaction" ]]
@@ -347,7 +339,7 @@ cp "$tmp/candidate" "$tmp/dist/sbx.sh"
 printf '\n# distinct release bytes\n' >> "$tmp/dist/sbx.sh"
 (cd "$tmp/dist"; sha256sum sbx.sh > sbx.sh.sha256)
 SBX_DIST_SHA="$MOCK_PIN" run ok
-! rg -q '^lookup ' "$tmp/calls"
+! rg -q '/releases/latest$' "$tmp/calls"
 echo 'PASS: duplicate manifest rejected and explicit pin bypasses ref discovery'
 
 # Use the real add_snell kernel block; stop at the ensuing node prompt.

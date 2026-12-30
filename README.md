@@ -9,7 +9,7 @@
 
 SBX 在 Linux 服务器上管理 sing-box 节点。面板内置在 `sbx-core` 中，使用 SQLite 保存节点配置、流量历史和转发记录，不需要单独部署前端或数据库。
 
-当前版本：**SBX v3.0.33**。默认内核为 [sing-box 1.14.9](https://github.com/SagerNet/sing-box/releases/tag/v1.14.9)。
+当前版本：**SBX v3.0.34**。默认内核为 [sing-box 1.14.9](https://github.com/SagerNet/sing-box/releases/tag/v1.14.9)。
 
 ## 快速安装
 
@@ -63,7 +63,7 @@ SBX 在 Linux 服务器上管理 sing-box 节点。面板内置在 `sbx-core` �
 
 - 显示监听端口、公网 IPv4/IPv6、目标地址和端口；
 - 支持来源 IP 允许名单、禁止名单和 CIDR；
-- 支持全国 35 个省级地区限制；
+- 支持全国 34 个省级地区限制；
 - 支持在线 IP 数量限制；
 - 支持独立的上行和下行限速；
 - 显示在线 IP、地区、TCP/UDP 连接数；
