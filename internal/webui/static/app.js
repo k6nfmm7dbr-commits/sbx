@@ -326,7 +326,7 @@ function renderTable(hostId, rows) {
 function drawDaily() { if (!document.getElementById('daily-source').value && cache.daily) renderTable('daily-table', cache.daily); }
 
 /* ---------- 节点详情：用日历选日期 ---------- */
-// 节点有 180 天记录，平铺成表格既长又看不出哪天有流量，所以换成日历：
+// 节点有长期历史记录，平铺成表格既长又看不出哪天有流量，所以换成日历：
 // 有记录的日期可点，选中后上面的汇总与下面的访问域名一起切到那一天。
 var calState = { nodeId: null, day: null, picked: false, y: 0, m: 0 };
 
@@ -1515,7 +1515,7 @@ async function forwardHistory(){
   const host=document.getElementById('daily-table');
   try {
     const data=await api('/api/port-forwards'+(id==='all'?'':'/'+encodeURIComponent(id))+'/history',{days:0},true);
-    if(request===dailyRequest && id===sel.value) renderTable('daily-table',(data.days||[]).slice().sort((a,b)=>a.day.localeCompare(b.day)).slice(-180).map(d=>({day:d.day,rx:d.up,tx:d.down})));
+    if(request===dailyRequest && id===sel.value) renderTable('daily-table',(data.days||[]).slice().sort((a,b)=>a.day.localeCompare(b.day)).map(d=>({day:d.day,rx:d.up,tx:d.down})));
   } catch(e){if(request===dailyRequest && id===sel.value)host.textContent='转发历史不可用：'+e.message;}
 }
 const dailySource=document.getElementById('daily-source');
@@ -1624,6 +1624,7 @@ function bindForwarding() {
       toast('规则已删除');
     }
     else if(e.target.closest('.forward-toggle'))await forwardWrite('/'+id+'/toggle','POST',{enabled:e.target.checked});
+    else return;
     }catch(ex){toast(ex.message);}
     await forwardLoad();
   };

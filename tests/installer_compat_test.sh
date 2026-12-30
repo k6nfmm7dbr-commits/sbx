@@ -122,7 +122,7 @@ printf 'PASS: kernel preflights primary and fallback before fetching each\n'
   [[ $("$CORE_BIN" version) == fixture-core && ! -e "$tmp/caller-exit" ]]
   if compgen -G "$BIN_DIR/.sbx-core.*" || declare -F cleanup; then exit 1; fi
   unset SBX_CORE_BIN
-  DIST_SHA=$(printf '%040d' 1) DIST_BASE=https://release.invalid
+  set_release_pin "v$APP_VERSION"
   curl() { return 22; }
   expect 1 install_sbx_core
   [[ $("$CORE_BIN" version) == fixture-core && ! -e "$tmp/caller-exit" ]]

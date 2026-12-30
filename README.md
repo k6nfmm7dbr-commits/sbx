@@ -1,113 +1,66 @@
-<p align="center"><img src="internal/webui/static/icons/icon-192.png" width="88" alt="SBX"></p>
+<p align="center"><img src="internal/webui/static/icons/icon-192.png" width="76" alt="SBX"></p>
 <h1 align="center">SBX</h1>
-<p align="center">轻量的 sing-box 节点管理面板</p>
-<p align="center">
-  <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/License-MIT-26734d?style=flat-square"></a>
-  <a href="go.mod"><img alt="Go 1.27.5" src="https://img.shields.io/badge/Go-1.27.5-087a96?style=flat-square"></a>
-  <img alt="Linux" src="https://img.shields.io/badge/Platform-Linux-343840?style=flat-square">
-</p>
+<p align="center">在一台 Linux 服务器上管理 sing-box 节点、端口转发和流量。</p>
+<p align="center"><a href="#快速安装">快速安装</a> · <a href="#升级与恢复">升级与恢复</a> · <a href="https://github.com/k6nfmm7dbr-commits/sbx/releases/latest">最新版本</a> · <a href="docs/build.md">源码构建</a></p>
 
-SBX 在 Linux 服务器上管理 sing-box 节点。面板内置在 `sbx-core` 中，使用 SQLite 保存节点配置、流量历史和转发记录，不需要单独部署前端或数据库。
-
-当前版本：**SBX v3.0.34**。默认内核为 [sing-box 1.14.9](https://github.com/SagerNet/sing-box/releases/tag/v1.14.9)。
+Web 面板内嵌在 `sbx-core`，手机和电脑均可使用。数据保存在服务器本地，无需另外部署 Web 服务或数据库。支持 systemd 和 OpenRC。
 
 ## 快速安装
 
-在服务器上使用 **root** 执行。需要 Bash 4+、curl、CA 证书、`sha256sum`、systemd 或 OpenRC，以及 nftables。
+使用 **root** 在 Bash 中执行。需要 Bash 4+、curl、CA 证书、`sha256sum` 和支持 nftables 的 Linux 内核。已有 sing-box 配置请先备份，安装器会管理配置、服务和防火墙规则。
 
 ```bash
-( f=$(mktemp) && trap 'rm -f "$f"' EXIT && curl -qfsS https://raw.githubusercontent.com/k6nfmm7dbr-commits/sbx/main/sbx.sh -o "$f" && bash "$f" )
+(
+  set -eu
+  d=$(mktemp -d)
+  trap 'rm -rf -- "$d"' EXIT
+  cd "$d"
+  base=https://github.com/k6nfmm7dbr-commits/sbx/releases/latest/download
+  for f in sbx.sh sbx.sh.sha256; do
+    curl -qfsSL --proto '=https' --proto-redir '=https' --retry 3 "$base/$f" -o "$f"
+  done
+  sha256sum sbx.sh | cmp - sbx.sh.sha256
+  bash -n sbx.sh
+  bash sbx.sh
+)
 ```
 
-安装器默认：
+1. 保存终端显示的地址和令牌。新装默认监听所有 IPv4 地址，随机选择空闲端口。非交互安装不打印令牌，可用 `sbx` 菜单查看。
+2. 在安全组和防火墙放行所需端口。浏览器打开 `http://服务器公网IPv4:面板端口/` 登录。
+3. 在「配置」添加节点并分享，或在「转发」添加端口规则。
 
-- 监听所有 IPv4 地址；
-- 自动选择空闲面板端口；
-- 自动生成面板访问令牌；
-- 保留已有安装的节点、面板配置和流量历史。
+> 面板默认使用明文 HTTP。建议将管理端口限制为可信来源，并在公网登录前配置 HTTPS。随机端口不能替代访问控制。下载文件和校验和来自同一发布源，不等同于独立签名。
 
-安装完成后，按终端显示的地址和令牌登录面板。云安全组和服务器防火墙需要放行面板端口；创建节点后，还需要放行对应的节点端口。
+## 面板功能
 
-> 面板默认使用 HTTP 明文。公网部署建议限制管理端口来源 IP，或在前面配置 HTTPS。随机端口不是安全边界。
-
-安装选项和手动校验方式见 [安装选项](docs/install-options.md)。
-
-## 功能
-
-### 节点管理
-
-- 创建、编辑、暂停、删除和分享节点；
-- 支持批量添加节点；
-- 统一显示节点实时速率、连接数、在线 IP 和地区；
-- 节点详情提供每日流量日历和历史统计；
-- 节点在线 IP 按 IPv4 离线 Geo 数据显示省份，无法识别的地址显示未知；
-- 支持节点 DNS、SNI、连接探测和访问策略配置；
-- 节点流量历史永久保留，不限制为最近 180 天。
-
-### 支持协议
-
-| 协议 | 分享链接 | 单节点导出 |
-| --- | :---: | --- |
-| VLESS + Reality | ✓ | sing-box JSON |
-| Shadowsocks 2022 | ✓ | sing-box JSON |
-| Trojan | ✓ | sing-box JSON |
-| AnyTLS | ✓ | sing-box JSON |
-| Snell v5 / v6 | ✓ | Surge 配置 |
-| SOCKS5 | ✓ | sing-box JSON |
-
-分享链接和导出文件含有凭据，请妥善保管。Trojan 和 AnyTLS 的自签证书导出配置可能包含 `insecure: true`。
-
-### 端口转发
-
-面板支持 TCP、UDP 和 TCP+UDP 端口转发：
-
-- 显示监听端口、公网 IPv4/IPv6、目标地址和端口；
-- 支持来源 IP 允许名单、禁止名单和 CIDR；
-- 支持全国 34 个省级地区限制；
-- 支持在线 IP 数量限制；
-- 支持独立的上行和下行限速；
-- 显示在线 IP、地区、TCP/UDP 连接数；
-- 独立记录今日、昨日、累计流量和实时速率；
-- 提供无限制的每日历史记录和历史日历；
-- 支持规则启停、编辑、删除和单规则流量重置。
-
-端口转发**不采集访问域名**，也不提供流量配额、月度配额或配额提醒。加密连接中的最终域名无法通过普通 TCP/UDP 转发可靠识别。
-
-详细说明见 [端口转发](docs/forwarding.md)。
-
-### 运行与升级
-
-- systemd 和 OpenRC 服务管理；
-- 升级前检查配置、端口、服务和健康状态；
-- 升级失败自动回滚并保留故障阶段记录；
-- SQLite 流量数据和节点配置在升级时保留；
-- 支持 SSH 运维和可选的飞书流量日报；
-- 支持 Telegram Bot 的节点和转发查询入口（不包含转发配额提醒）。
-
-## 常用命令
-
-| 命令 | 用途 |
+| 页面 | 功能 |
 | --- | --- |
-| `sbx` | 打开管理菜单，查看令牌、端口、服务和通知配置 |
-| `sbx --panel-url` | 查看面板地址 |
-| `sbx --show` | 在终端查看流量统计 |
-| `sbx --update` | 更新安装器和后端，保留配置与历史 |
-| `sbx --upgrade-status` | 查看中断的升级事务 |
-| `sbx --uninstall` | 进入卸载流程 |
+| 总览 | 实时上下行、流量、连接和在线 IP。IPv4 地址按离线数据标注省份 |
+| 趋势 | 按日查看节点汇总、转发汇总和单条转发历史，两类流量分开计量 |
+| 节点 | 切换节点或转发规则查看日历。代理节点可查看已识别的访问域名，纯端口转发不采集域名 |
+| 配置 | 管理、批量添加、分享节点，设置 DNS、限速、在线 IP 上限、来源地区和目的服务策略，配置 Telegram Bot |
+| 转发 | TCP、UDP 或双协议；支持 IP/CIDR 允许或禁止名单、IPv4 省份多选、在线 IP 上限和双向限速 |
 
-## 数据与限制
+支持 VLESS + Reality、Shadowsocks 2022、Trojan、AnyTLS、Snell v5/v6、SOCKS5。分享链接和导出文件含有凭据，请勿公开。使用自签证书时请注意客户端的证书验证设置。
 
-- 流量按每日记录保存，不限制历史天数；
-- 面板显示今日、昨日和累计流量，不再显示“本月流量”；
-- IPv4 省份识别使用内置离线数据，不查询第三方在线接口；
-- IPv6 通常无法映射到内置省份时显示未知；
-- 端口转发只能看到连接四元组，不能可靠得到加密隧道内的最终域名；
-- 速率、在线连接和实时状态依赖采样时服务正常运行。
+每日流量不按固定天数清理；域名明细另保留 180 天。转发需开启对应地址族的 IP 转发，在线 IP 依赖 conntrack。详见[端口转发](docs/forwarding.md)。
 
-## 使用文档
+## 升级与恢复
 
-[安装选项](docs/install-options.md) · [节点管理与常见问题](docs/guide.md) · [访问控制](docs/access-control.md) · [端口转发](docs/forwarding.md) · [升级恢复](docs/upgrade-recovery.md) · [OpenRC 日志](docs/openrc-logs.md) · [源码构建与测试](docs/build.md)
+```bash
+sbx --version         # 查看版本
+sbx --update          # 升级到最新稳定 Release
+sbx --upgrade-status  # 查看未完成的升级
+```
 
-## 许可
+**旧分支安装器首次迁移**：将上方安装命令最后的 `bash sbx.sh` 换成 `bash sbx.sh --update --force`，执行整段。已迁移至 v3.0.34 的服务器可直接执行 `sbx --update`。
 
-SBX 自有代码使用 [MIT 许可证](LICENSE)。sing-box、规则数据及其他依赖的许可见[第三方说明](docs/THIRD_PARTY_NOTICES.md)。
+升级可能短暂中断服务。请单独备份配置及 SQLite 数据库，事务回滚不代替数据备份。若升级中断，请先查看状态，再按[升级恢复](docs/upgrade-recovery.md)操作，勿手动删除事务目录。
+
+从 v3.0.35 起，首次安装已写出配置但服务注册或启动失败时，排除故障后可执行 `sbx --repair-install`。若命令尚未注册，使用同版本已校验的安装器执行 `bash sbx.sh --repair-install`。
+
+## 文档
+
+[安装选项](docs/install-options.md) · [常用命令与排错](docs/guide.md) · [访问控制](docs/access-control.md) · [OpenRC 日志](docs/openrc-logs.md) · [构建和测试](docs/build.md)
+
+SBX 自有代码使用 [MIT](LICENSE) 许可证。第三方组件及数据见[许可说明](docs/THIRD_PARTY_NOTICES.md)。

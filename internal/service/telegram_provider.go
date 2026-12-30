@@ -10,13 +10,6 @@ import (
 	"strings"
 )
 
-func (p telegramProvider) ForwardAlerts(ctx context.Context) []string {
-	if p.forward == nil {
-		return nil
-	}
-	return p.forward.Notifications(ctx)
-}
-
 type telegramProvider struct {
 	forward *forward.Store
 	cfg     *config.Config
@@ -25,14 +18,16 @@ type telegramProvider struct {
 }
 
 func (p telegramProvider) Command(ctx context.Context, cmd string) (string, error) {
-	_ = ctx
 	switch cmd {
 	case "forward":
+		if p.forward == nil {
+			return "转发统计暂不可用", nil
+		}
 		rs, e := p.forward.List(ctx)
 		if e != nil {
 			return "", e
 		}
-		stats, over := p.forward.Summary()
+		stats := p.forward.Summary()
 		if stats == nil {
 			return "转发统计暂不可用", nil
 		}
@@ -41,9 +36,6 @@ func (p telegramProvider) Command(ctx context.Context, cmd string) (string, erro
 		for _, r := range rs {
 			v := stats[r.ID]
 			fmt.Fprintf(&b, "\n%s :%d · 今日 %s · 累计 %s", r.Name, r.ListenPort, traffic.Human(v.Today.Up+v.Today.Down), traffic.Human(v.Total.Up+v.Total.Down))
-			if over[r.ID] {
-				b.WriteString(" · 已达配额")
-			}
 		}
 		return b.String(), nil
 	case "status":

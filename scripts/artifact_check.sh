@@ -11,9 +11,9 @@
 #      （本项目不依赖 Git Tag，版本一致性不涉及任何 Git Tag）
 set -euo pipefail
 
-DIST="${1:-dist}"
+ARTIFACTS="${1:-artifacts}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$DIST" || exit 1
+cd "$ARTIFACTS" || exit 1
 
 fail() { echo "[artifact-check] FAIL: $*" >&2; exit 1; }
 

@@ -46,7 +46,4 @@ func TestForwardPolicy(t *testing.T) {
 			t.Fatal("invalid policy accepted")
 		}
 	}
-	if len(s.Notifications(ctx)) != 0 {
-		t.Fatal("traffic quota notifications must be disabled")
-	}
 }

@@ -2,10 +2,15 @@
 # Host side: immutable public inputs on a NoCloud CD, no host mounts or SSH.
 set -euo pipefail
 umask 077
-init=$1 dist=$(realpath "$2") rev=$3
+init=$1 artifacts=$(realpath "$2")
 scripts=$(realpath "$(dirname "$0")/..")
-prior=7bf0075bba3f60a4e5633c57d3102a5a63450bc6
-[[ $rev =~ ^[0-9a-f]{40}$ && $rev != "$prior" ]]
+prior=v3.0.34
+# The workflow checkout revision is not a release identifier.
+rev=$(sed -nE 's/^APP_VERSION="([0-9.]+)"$/v\1/p' "$artifacts/sbx.sh")
+[[ $rev =~ ^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]
+printf '%s\n' v3.0.35 "$rev" | sort -V -C
+grep -Fxq 'DIST_PROTOCOL="sbx-release-v1"' "$artifacts/sbx.sh"
+grep -Fq -- '--apply-update' "$artifacts/sbx.sh"
 case $init in
   systemd)
     image=https://cloud.debian.org/images/cloud/bookworm/20261209-2687/debian-12-genericcloud-amd64-20261209-2687.qcow2
@@ -24,17 +29,19 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 repo=k6nfmm7dbr-commits/sbx
-old=seed/web/$repo/$prior
-new=seed/web/$repo/$rev
+old=seed/web/$repo/releases/download/$prior
+new=seed/web/$repo/releases/download/$rev
 release=SagerNet/sing-box/releases/download/v1.14.9
 mkdir -p "$old" "$new" "seed/web/$release"
 for name in sbx.sh sbx.sh.sha256 SHA256SUMS sbx-core-linux-amd64; do
-  fetch "https://raw.githubusercontent.com/$repo/$prior/$name" "$old/$name"
-  cp "$dist/$name" "$new/"
+  fetch "https://github.com/$repo/releases/download/$prior/$name" "$old/$name"
+  cp "$artifacts/$name" "$new/"
 done
 (cd "$old" && sha256sum -c -) <<'SUMS'
-458f4060374845dc9cf272776710954f2190c2b6449bcb2691ef58973c81d03b  sbx.sh
-1194beb86776a9890bb058cb6f6753c6a508f6f4a9d09680b0ae19d2f7a713f7  sbx-core-linux-amd64
+38c98942f4f7b91bac0807b1518061387627d66652d25c475a38d56bbd8edc68  sbx.sh
+a036119da2d52786d712cd6f63c56c4db2cc85a460a84ee26f4300baecec27b9  sbx.sh.sha256
+905e55a5e3db192ec975069ae6b2570cad0e2027cf32e052f1e79537fa79deca  SHA256SUMS
+fb2b2079cb671da6d2c4b850a31d849166246f31c9b02c3d05ed4b908e7ade7b  sbx-core-linux-amd64
 SUMS
 archive=sing-box-1.14.9-linux-amd64$suffix.tar.gz
 fetch "https://github.com/$release/$archive" "seed/web/$release/$archive"
@@ -65,7 +72,7 @@ fetch "$image" base.qcow2
 printf '%s  base.qcow2\n' "$sha" | sha512sum -c -
 qemu-img create -q -f qcow2 -F qcow2 -b base.qcow2 disk.qcow2
 qemu-img resize disk.qcow2 +6G
-trap 'if [[ -f console ]]; then tr -d "\r" < console | grep -E "^(GATE:|[[:space:]]*upgrade-transaction|[[:space:]]*phase|[[:space:]]*total)" || :; fi; rm -rf -- "$work"' EXIT
+trap 'if [[ -f console ]]; then tr -d "\r" < console | grep -E "^GATE: " || :; fi; rm -rf -- "$work"' EXIT
 timeout -k 10s 30m qemu-system-x86_64 -accel tcg -cpu max -m 2048 -smp 2 \
   -no-reboot -display none -monitor none -serial file:console -serial file:result \
   -drive file=disk.qcow2,format=qcow2,if=virtio -drive file=test.iso,format=raw,media=cdrom,readonly=on \

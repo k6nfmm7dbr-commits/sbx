@@ -19,9 +19,9 @@ work=$(mktemp -d /var/tmp/gate.XXXXXXXX)
 trap 'echo "GATE: failure at line $LINENO" >&2' ERR
 # No host trust changes. Both revisions use their original installer and URL logic.
 openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=github.com \
-  -addext 'subjectAltName=DNS:github.com,DNS:raw.githubusercontent.com' \
+  -addext 'subjectAltName=DNS:github.com,DNS:api.github.com' \
   -keyout "$work/key" -out "$work/cert" >/dev/null 2>&1
-printf '\n127.0.0.1 github.com raw.githubusercontent.com\n' >>/etc/hosts
+printf '\n127.0.0.1 github.com api.github.com\n' >>/etc/hosts
 cat /etc/ssl/certs/ca-certificates.crt "$work/cert" > "$work/ca"
 export CURL_CA_BUNDLE="$work/ca" NO_COLOR=1
 python3 - "$work" <<'PY' >"$work/http.log" 2>&1 &
@@ -30,58 +30,55 @@ base = sys.argv[1]
 os.chdir('web')
 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 tls.load_cert_chain(base+'/cert', base+'/key')
-with http.ThreadingHTTPServer(('127.0.0.1',443), http.SimpleHTTPRequestHandler) as server:
+class Handler(http.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        host = self.headers.get('Host')
+        if host == 'github.com':
+            return super().do_GET()
+        if host == 'api.github.com' and self.path == '/repos/k6nfmm7dbr-commits/sbx/releases/latest':
+            with open(base+'/latest', 'rb') as f:
+                body = f.read()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_error(404)
+with http.ThreadingHTTPServer(('127.0.0.1',443), Handler) as server:
     server.socket = tls.wrap_socket(server.socket, server_side=True)
     server.serve_forever()
 PY
 server=$!
 trap 'kill "$server" 2>/dev/null || :; rm -rf "$work"' EXIT
 repo=k6nfmm7dbr-commits/sbx
-raw=https://raw.githubusercontent.com/$repo
+assets=$repo/releases/download
+latest() { printf '{"tag_name":"%s"}\n' "$1" > "$work/latest"; }
 conf=/etc/sbx/panel.json
 core=/usr/local/bin/sbx-core
 panel=http://127.0.0.1:18080
-hash() { sha256sum "web/$repo/$1/sbx.sh" | cut -d' ' -f1; }
+hash() { sha256sum "web/$assets/$1/sbx.sh" | cut -d' ' -f1; }
 fresh() {
   local rev=$1
-  curl -qfsS --retry 10 --retry-connrefused --retry-delay 1 "$raw/$rev/sbx.sh" -o "$work/setup"
-  cmp "$work/setup" "web/$repo/$rev/sbx.sh"
+  curl -qfsS --retry 10 --retry-connrefused --retry-delay 1 "https://github.com/$assets/$rev/sbx.sh" -o "$work/setup"
+  cmp "$work/setup" "web/$assets/$rev/sbx.sh"
   SBX_NONINTERACTIVE=1 SBX_INSTALL_LISTEN=127.0.0.1 SBX_INSTALL_PORT=18080 \
-    SBX_DIST_SHA="$rev" SBX_SCRIPT_SHA256="$(hash "$rev")" bash "$work/setup" >"$work/install" 2>&1
+    SBX_SCRIPT_SHA256="$(hash "$rev")" bash "$work/setup" >"$work/install" 2>&1
   jq -e '.port == 18080 and .listen == "127.0.0.1" and (.token|length)>0' "$conf" >/dev/null
   [[ $(stat -c %a "$conf") == 600 ]]
-  if grep -Fq "$(jq -r .token "$conf")" "$work/install"; then exit 1; fi
+  jq -er .token "$conf" > "$work/token"
+  if grep -Fq -f "$work/token" "$work/install"; then exit 1; else [[ $? == 1 ]]; fi
 }
 update() {
-  if ! SBX_DIST_SHA="$candidate" SBX_UPDATE_SHA256="$(hash "$candidate")" sbx --update "$@" >"$work/update" 2>&1; then
-    {
-      sed 's/^/log: /' "$work/update"
-      echo "-- readyz:"
-      curl -q -sS --max-time 3 -i "$panel/readyz" || true
-      echo
-      echo "-- etc/sbx:"
-      ls -la /etc/sbx || true
-      echo "-- panel log:"
-      if [[ $init == systemd ]]; then
-        journalctl -u sbx-panel -n 40 --no-pager 2>/dev/null || true
-      else
-        tail -n 40 /var/log/messages 2>/dev/null || true
-      fi
-    } 2>&1 | sed 's/^/GATE: update| /' >&2 || true
-    return 1
-  fi
+  SBX_UPDATE_SHA256="$(hash "$candidate")" sbx --update "$@" >"$work/update" 2>&1
 }
 check() {
-  local dir=web/$repo/$1 service streak=0 i
+  local dir=web/$assets/$1 service streak=0 i
   cmp -s "$dir/sbx.sh" /etc/sbx/sbx.sh
   cmp -s "$dir/sbx-core-linux-amd64" "$core"
   [[ $(sing-box version | awk 'NR==1 {print $3}') == 1.14.9 ]]
   if [[ -e /etc/sbx/.upgrade-transaction || -e /etc/sbx/.upgrade-transaction-discard ]]; then
     echo 'GATE: upgrade transaction remains' >&2
-    { ls -laR /etc/sbx/.upgrade-transaction /etc/sbx/.upgrade-transaction-discard
-      echo '--- phase:'; cat /etc/sbx/.upgrade-transaction/phase /etc/sbx/.upgrade-transaction-discard/phase
-    } 2>&1 | sed 's/^/GATE: tx| /' >&2 || true
-    sed 's/^/GATE: update| /' "$work/update" >&2 || true
     return 1
   fi
   for ((i=0;i<60;i++)); do
@@ -113,7 +110,9 @@ remove_install() {
   nft -j list tables | jq -e 'all(.nftables[] | .table? // empty; (.name | startswith("sbx_")) | not)' >/dev/null
 }
 echo 'GATE: install pinned release and create persistent state'
+latest "$prior"
 fresh "$prior"
+latest "$candidate"
 check "$prior"
 jq -er '"Authorization: Bearer " + .token' "$conf" > "$work/auth"
 curl -qfsS --max-time 90 -H "@$work/auth" -H 'Content-Type: application/json' \
@@ -157,8 +156,8 @@ state | cmp -s - "$work/state"
 rm "$hook" /run/reject-once /etc/sbx/.observed
 if [[ $init == systemd ]]; then systemctl daemon-reload; fi
 
-echo 'GATE: force real replacement even for same-version builds, then repeat normally'
-update --force
+echo 'GATE: upgrade to candidate after rollback, then repeat normally'
+update
 check "$candidate"
 state | cmp -s - "$work/state"
 update

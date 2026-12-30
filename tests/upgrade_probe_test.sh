@@ -95,3 +95,28 @@ reject setup_services
 chmod() { return 1; }
 reject setup_services update
 echo 'PASS: service write, reload, enable and chmod failures propagate under conditionals'
+
+# A failed chmod must not truncate or replace the active init script.
+printf 'prior\n' > "$INIT_DIR/sing-box"
+reject setup_services update
+[[ $(<"$INIT_DIR/sing-box") == prior ]]
+unset -f chmod
+(
+  mkdir -p "$APP_DIR/.install-pending" "$BIN_DIR"
+  touch "$PANEL_CONF" "$SB_BIN" "$CORE_BIN"
+  chmod 755 "$SB_BIN" "$CORE_BIN"
+  sbx_host_runtime() { :; }
+  core_version_of() { echo "$APP_VERSION"; }
+  upgrade_inspect() { UPGRADE_STATE=none; }
+  upgrade_recovery_blocked() { return 1; }
+  upgrade_command() { :; }
+  install_self() { :; }
+  setup_services() { touch "$tmp/registered"; }
+  start_all() { :; }
+  fw_apply() { :; }
+  upgrade_health() { [[ -f "$tmp/registered" ]]; }
+  repair_install
+  [[ ! -e "$APP_DIR/.install-pending" ]]
+  if (repair_install) >/dev/null 2>&1; then exit 1; fi
+)
+echo 'PASS: failed unit writes preserve the old file; repair requires a pending install'

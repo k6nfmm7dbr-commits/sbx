@@ -4,7 +4,7 @@ set -euo pipefail
 export LC_ALL=C
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "${1:?candidate directory}"
-expected=$({ cat "$root/scripts/dist-manifest.txt"; printf '%s\n' sbx.sh sbx.sh.sha256; } | sort)
+expected=$({ cat "$root/scripts/release-manifest.txt"; printf '%s\n' sbx.sh sbx.sh.sha256; } | sort)
 shopt -s dotglob
 [[ $# -ge 1 && $(printf '%s\n' *) == "$expected" ]]
 files=(*)

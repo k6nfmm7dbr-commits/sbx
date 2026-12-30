@@ -44,7 +44,6 @@ type Store struct {
 	lastStats   map[int64]Stats
 	active      bool
 	samplingOK  bool
-	alerts      map[int64]bool
 	mu          sync.Mutex
 	unavailable atomic.Bool
 	Guard       func([]Rule) error
@@ -158,7 +157,6 @@ func (s *Store) applyRules(ctx context.Context, rs []Rule) error {
 	err := s.apply.Apply(c, rs)
 	if err == nil {
 		s.active = false
-		s.alerts = map[int64]bool{}
 		for _, r := range rs {
 			if r.Enabled {
 				s.active = true

@@ -690,6 +690,10 @@ async function forwardAdvanced(){
   try{
     await tick();const text=h.query('.forward-row').textContent;
     for(const s of ['测试<标签>','203.0.113.22','10 B/s','20 B/s','昨日5 B','192.0.2.5','连接 · 5'])assert.ok(text.includes(s),s);
+    const loads=h.byPath(base).length;
+    h.query('.forward-route strong').click();h.query('.forward-row summary').click();await tick();
+    assert.equal(h.byPath(base).length,loads);
+    assert.ok(h.query('.forward-row details').open);
     h.query('.forward-edit').click();h.query('#forward-form [type=submit]').click();await tick();
     assert.deepEqual(JSON.parse(h.byPath(base+'/7')[0].opts.body).policy,policy);
     h.query('.forward-delete').click();assert.ok(h.el('typed-confirm-ok').disabled);
@@ -702,12 +706,13 @@ async function forwardTrend(){
   const h=panel('daily',u=>{
     if(u.pathname==='/api/daily')return reply({days:[]});
     if(u.pathname==='/api/port-forwards')return reply({rules:[{id:7,name:'测试'}]});
-    if(u.pathname.endsWith('/history'))return reply({days:[{day:'2026-11-19',up:10,down:u.pathname.includes('/7/')?1:2}]});
+    if(u.pathname.endsWith('/history'))return reply({days:Array.from({length:181},(_,i)=>({day:new Date(Date.UTC(2026,0,i+1)).toISOString().slice(0,10),up:10,down:u.pathname.includes('/7/')?1:2}))});
   });
   try{
     await tick();const sel=h.el('daily-source');
     for(const [key,sum] of [['all','12 B'],['7','11 B'],['','暂无数据']]){
       sel.value=key;sel.onchange();await tick();assert.ok(h.el('daily-table').textContent.includes(sum));
+      if(key) assert.equal(h.query('#daily-table tbody tr:last-child td').textContent,'2026-01-01');
     }
   }finally{h.window.close();}
 }

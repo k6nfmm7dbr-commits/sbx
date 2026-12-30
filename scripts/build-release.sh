@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # build-release.sh — 交叉编译全部架构的 sbx-core 并生成 SHA256SUMS
-# 用法: ./scripts/build-release.sh [输出目录，默认 dist]
+# 用法: ./scripts/build-release.sh [输出目录，默认 artifacts]
 set -euo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
-OUT="${1:-dist}"
+OUT="${1:-artifacts}"
 VERSION="$(go run ./cmd/sbx-core version 2>/dev/null | sed 's/^sbx-core v//')"
 [[ -n "$VERSION" ]] || VERSION="dev"
 LDFLAGS="-s -w -X github.com/k6nfmm7dbr-commits/sbx/internal/version.Version=${VERSION}"

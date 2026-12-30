@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -18,13 +19,13 @@ func (s *Store) ConfigureMeter(loc *time.Location) error {
 	s.meter, err = NewMeter(s.db, loc)
 	return err
 }
-func (s *Store) Summary() (map[int64]Stats, map[int64]bool) {
+func (s *Store) Summary() map[int64]Stats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.samplingOK {
-		return nil, cloneAlerts(s.alerts)
+		return nil
 	}
-	return cloneStats(s.lastStats), cloneAlerts(s.alerts)
+	return maps.Clone(s.lastStats)
 }
 func (s *Store) History(ctx context.Context, id int64) ([]Day, error) {
 	if s.meter == nil {
@@ -58,10 +59,7 @@ func (s *Store) Reset(ctx context.Context, id int64) error {
 		return e
 	}
 	s.lastStats, e = s.meter.Stats(ctx)
-	if e == nil {
-		e = s.applyRules(ctx, rs)
-	}
-	s.unavailable.Store(e != nil)
+	s.samplingOK = e == nil
 	return e
 }
 func (s *Store) capture(ctx context.Context) error {
@@ -155,27 +153,4 @@ func (s *Store) RunMeter(ctx context.Context) {
 			s.tick(ctx)
 		}
 	}
-}
-
-func (s *Store) Notifications(ctx context.Context) []string { return nil }
-
-func cloneStats(in map[int64]Stats) map[int64]Stats {
-	if in == nil {
-		return nil
-	}
-	out := make(map[int64]Stats, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
-}
-func cloneAlerts(in map[int64]bool) map[int64]bool {
-	if in == nil {
-		return nil
-	}
-	out := make(map[int64]bool, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
-	return out
 }

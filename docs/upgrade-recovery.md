@@ -17,11 +17,11 @@ sudo sbx --recover-upgrade
 | `cleanup` | 上次清理中断；继续清理，不操作服务。 |
 | `legacy` / `unknown` | 旧格式、损坏、不完整或不安全；命令非零退出，不尝试猜测或覆盖。保留现场，联系管理员核对快照、安装文件及服务状态。 |
 
-`generation` 是候选分发 Git SHA，`source-sha256` 是执行升级脚本的 SHA-256，`sing-box` 和 `sbx-panel` 是快照时的运行状态（`0` / `1`），不是当前状态。`access-recovery=pending` 表示节点访问恢复优先；请按[访问控制恢复文档](access-control.md)处理节点事务，再重试本命令。不要自行删除访问保护文件。若存在独立的 `.sing-box-transaction`，同样需要先处理它。锁正在使用时命令不等待，退出码为 `75`。
+`generation` 是候选 Release 标签（旧事务可能为 Git SHA），`source-sha256` 是执行升级脚本的 SHA-256，`sing-box` 和 `sbx-panel` 是快照时的运行状态（`0` / `1`），不是当前状态。`access-recovery=pending` 表示节点访问恢复优先；请按[访问控制恢复文档](access-control.md)处理节点事务，再重试本命令。不要自行删除访问保护文件。若存在独立的 `.sing-box-transaction`，同样需要先处理它。锁正在使用时命令不等待，退出码为 `75`。
 
 ## 停服前的检查与健康判定
 
-- Git 查询关闭交互提示，15 秒超时、再给 3 秒终止，失败时仍可通过 GitHub API 查找固定提交。已指定有效 `SBX_DIST_SHA` 时不查询。
+- 默认读取 GitHub 最新稳定 Release；可以用 `SBX_RELEASE_TAG=v3.0.35` 指定版本，不接受低于当前安装器的版本。
 - 升级先用暂存的新内核（不换内核时用现有内核）对当前配置执行 `check -c`。宿主机另由暂存的 `sbx-core node ports` 读取未暂停节点，不依赖 jq；有端口时需要 `ss`（iproute2）。节点解析、查询失败或监听者归属不明都中止升级。已有监听只接受处于运行态的受管服务，PID 必须与 systemd MainPID 或 OpenRC pidfile 一致，并核对 `/proc/<pid>/exe` 与已安装内核。沙箱和 `SBX_NO_SERVICE` 不扫描宿主端口。
 - 服务定义写入、权限设置、注册或重载失败不能算成功。正常安装和升级要求连续三次确认服务状态，并直连 `/readyz`，仅接受 HTTP 200 和顶层布尔值 `ready:true`、`policy_ok:true`。`collector_ok:false` 只提示统计降级。仅恢复旧版时，且 `/readyz` 明确返回 404，才改查 `/healthz`，要求 HTTP 200、`ok:true` 且无策略失败。连接失败、跳转、503 和异常 JSON 不触发兼容降级。
 

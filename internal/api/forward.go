@@ -64,7 +64,7 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 				s.sendJSON(w, r, 200, map[string]any{"rules": rows})
 				return
 			}
-			stats, exhausted := s.forward.Summary()
+			stats := s.forward.Summary()
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 			defer cancel()
 			online, err := forward.ReadOnline(ctx, rows)
@@ -72,7 +72,7 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 				online = nil
 			}
 			state := nodes.LoadState(nodes.NewStore().StatePath())
-			s.sendJSON(w, r, 200, map[string]any{"rules": rows, "stats": stats, "online": online, "exhausted": exhausted, "provinces": geo.Names(), "applied": s.forward.Ready(), "public_ipv4": forwardIP(state["host"], false), "public_ipv6": forwardIP(state["host6"], true)})
+			s.sendJSON(w, r, 200, map[string]any{"rules": rows, "stats": stats, "online": online, "provinces": geo.Names(), "applied": s.forward.Ready(), "public_ipv4": forwardIP(state["host"], false), "public_ipv6": forwardIP(state["host6"], true)})
 		case http.MethodPost:
 			var x forward.Rule
 			if json.NewDecoder(r.Body).Decode(&x) != nil {

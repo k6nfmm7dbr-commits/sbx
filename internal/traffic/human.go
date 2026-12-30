@@ -81,7 +81,7 @@ func QDaily(db *sql.DB, days int, scope string) ([]DailyRow, error) {
 		query += " WHERE scope=?"
 		args = append(args, scope)
 	} else {
-		query += " WHERE scope LIKE 'node:%' GROUP BY day"
+		query = "SELECT day,SUM(rx),SUM(tx),SUM(rx_pkts),SUM(tx_pkts) FROM daily WHERE scope LIKE 'node:%' GROUP BY day"
 	}
 	query += " ORDER BY day DESC"
 	if days > 0 {

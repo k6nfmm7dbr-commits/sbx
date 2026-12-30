@@ -165,7 +165,7 @@ func Serve() int {
 		notifierDone = notifier.Done()
 	}
 
-	// Telegram 机器人仅在配置 bot_token 时启动；只读查询；配额提醒须按规则开启。
+	// Telegram 机器人仅在配置 bot_token 时启动；只读查询。
 	var botMu sync.Mutex
 	var botCancel context.CancelFunc
 	var bot *telegram.Bot

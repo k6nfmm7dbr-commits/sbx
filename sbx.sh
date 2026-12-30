@@ -7,7 +7,7 @@
 set -Eeuo pipefail
 
 APP_NAME="SBX"
-APP_VERSION="3.0.34"
+APP_VERSION="3.0.35"
 
 # SBX_ROOT 仅用于测试/沙箱安装（把整套目录挪到前缀下），正常安装留空
 ROOT="${SBX_ROOT:-}"
@@ -31,15 +31,12 @@ export SBX_CONF="$PANEL_CONF"
 
 SB_VERSION_PIN="${SBX_SB_VERSION:-}"     # 留空=发布基线；显式指定=要求该发行版本
 GH_PROXY="${SBX_GH_PROXY:-}"             # 例: https://ghfast.top/
-# The official artifact repository is public; the source repository is private.
+# Protocol marker required by installed v3.0.34 clients.
 # shellcheck disable=SC2034
 DIST_PROTOCOL="sbx-release-v1"
-DIST_REPO="k6nfmm7dbr-commits/sbx"
-OFFICIAL_RAW_REPO="https://raw.githubusercontent.com/$DIST_REPO"
-DIST_SHA=""
-DIST_TAG=""
-DIST_BASE=""
-DIST_ASSET_BASE=""
+RELEASE_REPO="k6nfmm7dbr-commits/sbx"
+RELEASE_TAG=""
+RELEASE_BASE=""
 UNIT_DIR="$ROOT/etc/systemd/system"
 INIT_DIR="$ROOT/etc/init.d"
 CONNTRACK_SYSCTL_CONF="$ROOT/etc/sysctl.d/99-sbx-conntrack.conf"
@@ -163,8 +160,8 @@ validate_env() {
       bad=1
     fi
   done
-  if [[ ${SBX_DIST_SHA+x} && ! "$SBX_DIST_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-    err "SBX_DIST_SHA 必须是 40 位小写 Git SHA"
+  if [[ ${SBX_RELEASE_TAG+x} && ! "$SBX_RELEASE_TAG" =~ ^v[0-9]{1,9}(\.[0-9]{1,9}){2}$ ]]; then
+    err "SBX_RELEASE_TAG 必须是 vX.Y.Z"
     bad=1
   fi
 
@@ -193,7 +190,7 @@ validate_env() {
 # >>> script-integrity（CI/tests/script_integrity_test.sh 提取本区块做一致性测试）
 # 脚本自校验（审计项「sbx.sh 远程脚本执行风险」）。
 #
-# SBX_DIST_SHA fixes the release revision; SBX_SCRIPT_SHA256 verifies the
+# SBX_RELEASE_TAG fixes the release revision; SBX_SCRIPT_SHA256 verifies the
 # actual file being executed. Streams can bootstrap but cannot self-verify.
 # Capture the top-level source: inside a function Bash may synthesize a source
 # name for stdin, and that name differs across builds.
@@ -836,7 +833,7 @@ install_sbx_core() (
   if [[ -n "${SBX_CORE_BIN:-}" ]]; then
     env_valid_executable "$SBX_CORE_BIN" || die "SBX_CORE_BIN 不再指向有效本地二进制"
   else
-    [[ ("$DIST_SHA" =~ ^[0-9a-f]{40}$ && -n "$DIST_BASE") || -n "$DIST_ASSET_BASE" ]] \
+    [[ "$RELEASE_TAG" == "v$APP_VERSION" && "$RELEASE_BASE" == "https://github.com/$RELEASE_REPO/releases/download/$RELEASE_TAG" ]] \
       || die "缺少固定 Release，拒绝下载 sbx-core"
     arch=$(sb_arch) || die "无法确定 sbx-core CPU 架构"
     name="sbx-core-linux-${arch}"
@@ -860,11 +857,11 @@ install_sbx_core() (
     return 0
   fi
   dl="$tmp/$name"
-  # dist 是 rolling latest：先取固定提交的 SHA256SUMS；内容及版本一致才跳过下载。
+  # Release：先取固定标签的 SHA256SUMS；内容及版本一致才跳过下载。
   # Only binary bytes can be mirrored. The official immutable manifest
   # authenticates those bytes, even if a custom mirror serves a rolling URL.
-  local base="${SBX_RAW_BASE:-${DIST_ASSET_BASE:-$DIST_BASE}}"
-  curl -q --globoff -L --proto-redir =https -fsS --retry 6 --retry-all-errors --retry-delay 3 --proto =https -m 60 -o "$tmp/SHA256SUMS" "${DIST_ASSET_BASE:-$DIST_BASE}/SHA256SUMS" \
+  local base="${SBX_RAW_BASE:-$RELEASE_BASE}"
+  curl -q --globoff -L --proto-redir =https -fsS --retry 6 --retry-all-errors --retry-delay 3 --proto =https -m 60 -o "$tmp/SHA256SUMS" "$RELEASE_BASE/SHA256SUMS" \
     || die "从固定 Release 下载 SHA256SUMS 失败"
   if [[ -x "$CORE_BIN" ]] && verify_core_checksum "$CORE_BIN" "$tmp/SHA256SUMS" "$name" 2>/dev/null \
      && [[ "$(core_version_of "$CORE_BIN")" == "$APP_VERSION" ]]; then
@@ -1548,6 +1545,16 @@ fix_resolv_conf_misdetection() {
 }
 # <<< dns-guard
 
+# Never truncate an active unit or init script on an interrupted write.
+write_service() (
+  local path=$1 mode=$2 tmp
+  tmp=$(mktemp "${path%/*}/.sbx-unit.XXXXXXXX") || return 1
+  trap 'rm -f -- "$tmp"' EXIT
+  cat > "$tmp" || return 1
+  if [[ $mode == 0755 ]]; then sh -n "$tmp" || return 1; fi
+  chmod "$mode" "$tmp" && mv -fT -- "$tmp" "$path"
+)
+
 setup_services() {
   local mode="${1:-install}"
   [[ -n "${SBX_NO_SERVICE:-}" ]] && { warn "已跳过服务注册（SBX_NO_SERVICE）"; return 0; }
@@ -1555,7 +1562,7 @@ setup_services() {
   case "$INIT_SYS" in
     systemd)
       if [[ -n "$ROOT" ]]; then mkdir -p -- "$UNIT_DIR" || return 1; fi
-      cat > "$UNIT_DIR"/sing-box.service <<EOF || return 1
+      write_service "$UNIT_DIR/sing-box.service" 0644 <<EOF || return 1
 [Unit]
 Description=sing-box service
 Documentation=https://sing-box.sagernet.org
@@ -1578,7 +1585,7 @@ CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
 WantedBy=multi-user.target
 EOF
 
-      cat > "$UNIT_DIR"/sbx-firewall.service <<EOF || return 1
+      write_service "$UNIT_DIR/sbx-firewall.service" 0644 <<EOF || return 1
 [Unit]
 Description=SBX traffic counters (netfilter)
 After=network-pre.target
@@ -1598,7 +1605,7 @@ EOF
 
 # >>> panel-unit（tests/installer_flow_test.sh 提取本区块做沙箱路径校验；
 # 标记必须在行首——测试用 sed '/^# >>> panel-unit/' 提取，缩进会匹配不到）
-      cat > "$UNIT_DIR"/sbx-panel.service <<EOF || return 1
+      write_service "$UNIT_DIR/sbx-panel.service" 0644 <<EOF || return 1
 [Unit]
 Description=SBX traffic panel
 After=network-online.target sbx-firewall.service
@@ -1654,7 +1661,7 @@ EOF
 
     openrc)
       if [[ -n "$ROOT" ]]; then mkdir -p -- "$INIT_DIR" || return 1; fi
-      cat > "$INIT_DIR"/sing-box <<EOF || return 1
+      write_service "$INIT_DIR/sing-box" 0755 <<EOF || return 1
 #!/sbin/openrc-run
 name="sing-box"
 description="sing-box service"
@@ -1669,7 +1676,7 @@ export SBX_DIR="$APP_DIR" SBX_CONF="$PANEL_CONF" SBX_SB_CONF="$SB_CONF"
 start_pre() { "$CORE_BIN" enforce-access; }
 depend() { need net; after sbx-firewall; }
 EOF
-      cat > "$INIT_DIR"/sbx-firewall <<EOF || return 1
+      write_service "$INIT_DIR/sbx-firewall" 0755 <<EOF || return 1
 #!/sbin/openrc-run
 name="sbx-firewall"
 description="SBX traffic counters"
@@ -1677,7 +1684,7 @@ depend() { before sing-box sbx-panel; }
 start() { $CORE_BIN apply; }
 stop()  { $CORE_BIN clear; }
 EOF
-      cat > "$INIT_DIR"/sbx-panel <<EOF || return 1
+      write_service "$INIT_DIR/sbx-panel" 0755 <<EOF || return 1
 #!/sbin/openrc-run
 name="sbx-panel"
 description="SBX traffic panel"
@@ -1691,7 +1698,6 @@ output_log="$ROOT/var/log/sbx-panel.log"
 error_log="$ROOT/var/log/sbx-panel.log"
 depend() { need net; after sbx-firewall; }
 EOF
-      chmod +x "$INIT_DIR/sing-box" "$INIT_DIR/sbx-firewall" "$INIT_DIR/sbx-panel" || return 1
       if [[ "$mode" != update ]] && sbx_host_runtime; then
         rc-update add sbx-firewall default >/dev/null 2>&1 || return 1
         rc-update add sing-box default >/dev/null 2>&1 || return 1
@@ -2427,38 +2433,27 @@ install_self() {
 # ---------------------------------------------------------------- 在线安装/升级
 # Official release discovery happens exactly once per operation. Never fall back
 # to a rolling download, even when the ref lookup is unavailable.
-resolve_dist_sha() {
+resolve_release_tag() {
   local response latest
-  # Explicit historical pins only. Never silently switch channels.
-  if [[ -n "${SBX_DIST_SHA:-}" ]]; then
-    [[ "$SBX_DIST_SHA" =~ ^[0-9a-f]{40}$ ]] || return 1
-    printf '%s\n' "$SBX_DIST_SHA"; return 0
+  if [[ -n "${SBX_RELEASE_TAG:-}" ]]; then
+    sb_version_ge "$SBX_RELEASE_TAG" "$APP_VERSION" || return 1
+    printf '%s\n' "$SBX_RELEASE_TAG"; return 0
   fi
-  response=$(curl -q --globoff -fsS --retry 2 --proto =https -m 15 "https://api.github.com/repos/$DIST_REPO/releases/latest") || return 1
+  response=$(curl -q --globoff -fsS --retry 2 --proto =https -m 15 "https://api.github.com/repos/$RELEASE_REPO/releases/latest") || return 1
   latest=$(sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"(v[0-9]+(\.[0-9]+){2})".*/\1/p' <<< "$response")
   [[ "$latest" =~ ^v[0-9]{1,9}(\.[0-9]{1,9}){2}$ ]] || return 1
   sb_version_ge "$latest" "$APP_VERSION" || return 1
   printf '%s\n' "$latest"
 }
-set_dist_pin() {
-  local pin="$1"
-  if [[ "$pin" =~ ^[0-9a-f]{40}$ ]]; then
-    DIST_SHA="$pin"; DIST_TAG=""; DIST_BASE="$OFFICIAL_RAW_REPO/$pin"; DIST_ASSET_BASE=""
-  else
-    [[ "$pin" =~ ^v?[0-9]+(\.[0-9]+)+$ ]] || die "发布 tag 无效"
-    DIST_TAG="${pin#v}"; DIST_TAG="v$DIST_TAG"; DIST_SHA=""; DIST_BASE=""
-    DIST_ASSET_BASE="https://github.com/$DIST_REPO/releases/download/$DIST_TAG"
-  fi
+set_release_pin() {
+  [[ $1 =~ ^v[0-9]{1,9}(\.[0-9]{1,9}){2}$ ]] || die "发布 tag 无效"
+  RELEASE_TAG=$1
+  RELEASE_BASE="https://github.com/$RELEASE_REPO/releases/download/$RELEASE_TAG"
 }
-fetch_dist_script() { # <private staging directory> [independent candidate anchor]
+fetch_release_script() {
   local dir="$1" anchor="${2:-}" want count script_url sums_url
-  if [[ -n "$DIST_SHA" ]]; then
-    info "兼容旧 dist 分支安装器（仅本次）..."
-    script_url="$DIST_BASE/sbx.sh"; sums_url="$DIST_BASE/sbx.sh.sha256"
-  else
-    info "从 GitHub Release $DIST_TAG 拉取安装器..."
-    script_url="$DIST_ASSET_BASE/sbx.sh"; sums_url="$DIST_ASSET_BASE/sbx.sh.sha256"
-  fi
+  info "从 GitHub Release $RELEASE_TAG 拉取安装器..."
+  script_url="$RELEASE_BASE/sbx.sh"; sums_url="$RELEASE_BASE/sbx.sh.sha256"
   curl -q --globoff -L --proto-redir =https -fsS --retry 4 --retry-all-errors --retry-delay 2 --proto =https -m 60 -o "$dir/sbx.sh" "$script_url" || die "无法下载 Release 安装器"
   curl -q --globoff -L --proto-redir =https -fsS --retry 4 --retry-all-errors --retry-delay 2 --proto =https -m 60 -o "$dir/sbx.sh.sha256" "$sums_url" || die "无法下载安装器校验和"
   count=$(awk '$2=="sbx.sh" {c++} END {print c+0}' "$dir/sbx.sh.sha256")
@@ -2466,9 +2461,9 @@ fetch_dist_script() { # <private staging directory> [independent candidate ancho
   if [[ "$count" != 1 ]] || ! verify_remote_script "$dir/sbx.sh" "$want" "Release sbx.sh.sha256"; then die "分发脚本校验失败，未改动现有安装"; fi
   if [[ -n "$anchor" ]]; then verify_remote_script "$dir/sbx.sh" "$anchor" "候选脚本显式哈希" || die "候选脚本不匹配显式哈希，未改动现有安装"; fi
   if ! bash -n "$dir/sbx.sh" || ! [[ "$(remote_version "$dir/sbx.sh")" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then die "分发脚本语法或版本标记无效，未改动现有安装"; fi
-  grep -Eq 'DIST_PROTOCOL="sbx-(release|dist)-v1"' "$dir/sbx.sh" || die "Release 安装器协议不受支持"
-  [[ -z "$DIST_TAG" || "$DIST_TAG" == "v$(remote_version "$dir/sbx.sh")" ]] || die "Release 标签与安装器版本不一致"
-  DIST_SCRIPT_SHA="${want,,}"
+  grep -Eq '^DIST_PROTOCOL="sbx-release-v1"$' "$dir/sbx.sh" || die "Release 安装器协议不受支持"
+  [[ "$RELEASE_TAG" == "v$(remote_version "$dir/sbx.sh")" ]] || die "Release 标签与安装器版本不一致"
+  RELEASE_SCRIPT_SHA="${want,,}"
 }
 remote_version() {  # 从下载的脚本里提取 APP_VERSION
   grep -m1 '^APP_VERSION=' "$1" 2>/dev/null | sed -E 's/^APP_VERSION="?([^"]+)"?.*/\1/'
@@ -2518,8 +2513,8 @@ do_update() (
   banner
   require_root
   [[ -z "$force" || "$force" == --force ]] || die "用法: sbx --update [--force]"
-  rev=$(resolve_dist_sha) || { record_failure discovery not-applied || :; die "无法解析官方 Release tag，未改动现有安装"; }
-  set_dist_pin "$rev"
+  rev=$(resolve_release_tag) || { record_failure discovery not-applied || :; die "无法解析官方 Release tag，未改动现有安装"; }
+  set_release_pin "$rev"
   umask 077
   staging=$(mktemp -d) || die "无法创建升级暂存目录，未改动现有安装"
   trap 'rm -rf -- "$staging"' EXIT
@@ -2527,24 +2522,24 @@ do_update() (
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'record_failure distribution not-applied || :; rm -rf -- "$staging"' EXIT
-  fetch_dist_script "$staging" "${SBX_UPDATE_SHA256:-}"
+  fetch_release_script "$staging" "${SBX_UPDATE_SHA256:-}"
   trap 'rm -rf -- "$staging"' EXIT
-  SBX_SCRIPT_SHA256="$DIST_SCRIPT_SHA" bash "$staging/sbx.sh" --apply-update "$rev" "$force"
+  SBX_SCRIPT_SHA256="$RELEASE_SCRIPT_SHA" bash "$staging/sbx.sh" --apply-update "$rev" "$force"
 )
 
 bootstrap_install() (
   local rev staging
   require_root
-  rev=$(resolve_dist_sha) || die "无法解析官方 Release tag，未开始安装"
-  set_dist_pin "$rev"
+  rev=$(resolve_release_tag) || die "无法解析官方 Release tag，未开始安装"
+  set_release_pin "$rev"
   umask 077
   staging=$(mktemp -d) || die "无法创建安装暂存目录"
   trap 'rm -rf -- "$staging"' EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  fetch_dist_script "$staging"
-  SBX_SCRIPT_SHA256="$DIST_SCRIPT_SHA" bash "$staging/sbx.sh" --install-dist "$rev"
+  fetch_release_script "$staging"
+  SBX_SCRIPT_SHA256="$RELEASE_SCRIPT_SHA" bash "$staging/sbx.sh" --install-release "$rev"
 )
 
 # Parse only the flat, typed JSON vocabulary emitted by the two probes. Reject
@@ -2896,7 +2891,7 @@ upgrade_snapshot() (
   done
   printf 'sing-box=%s\nsbx-panel=%s\n' "$UPGRADE_SB_ACTIVE" "$UPGRADE_PANEL_ACTIVE" > "$UPGRADE_DIR/services" &&
     printf '%s %s\n' "$UPGRADE_MODE" "$UPGRADE_RUNTIME" > "$UPGRADE_DIR/context" &&
-    printf '%s\n' "${DIST_TAG:-$DIST_SHA}" > "$UPGRADE_DIR/generation" &&
+    printf '%s\n' "$RELEASE_TAG" > "$UPGRADE_DIR/generation" &&
     printf '%s\n' "$UPGRADE_SOURCE" > "$UPGRADE_DIR/source"
 )
 
@@ -3264,7 +3259,7 @@ upgrade_exit() {
     fi
   else
     upgrade_cleanup || warn "无法清除升级工作目录：$UPGRADE_DIR 或 $UPGRADE_DISCARD"
-    if [[ "$rc" == 0 && "$UPGRADE_STATE" == committed ]]; then ok "升级完成 → v$APP_VERSION (${DIST_TAG:-$DIST_SHA})"; fi
+    if [[ "$rc" == 0 && "$UPGRADE_STATE" == committed ]]; then ok "升级完成 → v$APP_VERSION ($RELEASE_TAG)"; fi
   fi
   if [[ "$rc" != 0 ]]; then record_failure "$FAIL_STAGE" "$outcome" || warn "未能保存诊断"; fi
   exit "$rc"
@@ -3317,6 +3312,7 @@ upgrade_replace() ( # same-filesystem rename without truncating the running file
 
 apply_update() {
   local force="$1" digest
+  [[ ! -d "$APP_DIR/.install-pending" ]] || die "安装未完成，请使用 --repair-install"
   [[ -f "$PANEL_CONF" && -x "$CORE_BIN" && -x "$SB_BIN" ]] || die "未检测到完整 SBX 安装，无法升级"
   upgrade_access_pending && die "存在未完成的访问控制事务，拒绝升级"
   [[ ! -e "$BIN_DIR/.sing-box-transaction" && ! -L "$BIN_DIR/.sing-box-transaction" ]] \
@@ -3337,7 +3333,7 @@ apply_update() {
   stage_upgrade_binaries
   if [[ "$force" != --force && ! -f "$UPGRADE_DIR/stage/sing-box" ]] \
      && cmp -s -- "${BASH_SOURCE[0]}" "$SELF_PATH" && cmp -s -- "$UPGRADE_DIR/stage/sbx-core" "$CORE_BIN"; then
-    ok "安装器和后端已是${DIST_TAG:-$DIST_SHA} 的版本，无需升级"
+    ok "安装器和后端已是$RELEASE_TAG 的版本，无需升级"
     return 0
   fi
   FAIL_STAGE=dependencies
@@ -3366,6 +3362,8 @@ apply_update() {
   UPGRADE_REQUIRE_EXPLICIT=0
   ! upgrade_recovery_blocked || die "存在其他未完成的恢复事务，拒绝升级"
   FAIL_STAGE=stop
+  systemctl() { upgrade_command systemctl "$@"; }
+  rc-service() { upgrade_command rc-service "$@"; }
   upgrade_stop_consumers || die "无法停止现有服务，取消升级"
   FAIL_STAGE=replace
   upgrade_replace "$UPGRADE_DIR/stage/sbx-core" "$CORE_BIN" 0755 || die "无法替换 sbx-core"
@@ -3383,7 +3381,7 @@ apply_update() {
     "$SB_BIN" check -c "$SB_CONF" || die "升级后 sing-box 配置校验失败"
   fi
   FAIL_STAGE=migration
-  "$CORE_BIN" config-migrate >/dev/null || die "升级后配置迁移失败"
+  upgrade_command "$CORE_BIN" config-migrate >/dev/null || die "升级后配置迁移失败"
   upgrade_snapshot_paths_match "$CORE_BIN" "$PANEL_CONF" && upgrade_targets || die "升级后配置路径超出恢复范围"
   FAIL_STAGE=services
   setup_services update || die "升级后服务配置失败"
@@ -3434,6 +3432,7 @@ do_install() {
   install_sbx_core
   install_sing_box
   ensure_sb_config
+  mkdir -- "$APP_DIR/.install-pending" || [[ -d "$APP_DIR/.install-pending" && ! -L "$APP_DIR/.install-pending" ]] || die "无法记录安装状态"
   ensure_panel_conf
   install_self
   FAIL_STAGE="install-services"
@@ -3467,6 +3466,7 @@ do_install() {
     return 1
   fi
 
+  rmdir -- "$APP_DIR/.install-pending" || die "无法确认安装完成"
   trap - EXIT
   local nnum
   nnum=$(core_node count)
@@ -3503,6 +3503,22 @@ do_install() {
 }
 
 # ---------------------------------------------------------------- 入口
+repair_install() {
+  local pending="$APP_DIR/.install-pending"
+  [[ -d $pending && ! -L $pending && -f $PANEL_CONF && -x $SB_BIN && -x $CORE_BIN ]] || die "未检测到可修复的安装"
+  sbx_host_runtime || die "修复需要服务管理器"
+  upgrade_inspect && [[ $UPGRADE_STATE == none ]] && ! upgrade_recovery_blocked || die "请先处理未完成的升级或恢复"
+  [[ $(core_version_of "$CORE_BIN") == "$APP_VERSION" ]] || die "请使用与已安装后端同版本的脚本修复"
+  upgrade_command "$SB_BIN" check -c "$SB_CONF" || die "配置检查失败"
+  install_self
+  setup_services || die "服务注册失败"
+  start_all
+  fw_apply || die "防火墙应用失败"
+  upgrade_health 1 1 || die "服务未就绪"
+  rmdir -- "$pending" || die "无法清除安装标记"
+  ok "安装修复完成"
+}
+
 main() {
   init_colors
   # Verify the invoking script independently from its downloaded candidate.
@@ -3515,12 +3531,16 @@ main() {
     --show) "$CORE_BIN" show; exit 0 ;;
     --upgrade-status) shift; upgrade_status "$@"; exit $? ;;
     --recover-upgrade) shift; upgrade_recover "$@"; exit $? ;;
+    --repair-install)
+      require_root; detect_platform
+      upgrade_with_lock repair_install
+      exit $? ;;
     --update|update|upgrade) do_update "${2:-}"; exit $? ;;
-    --apply-update|--install-dist)
-      [[ -n "${SBX_SCRIPT_SHA256:-}" && -n "${2:-}" ]] || die "内部命令需要已验证的固定分发提交；请使用 --update"
+    --apply-update|--install-release)
+      [[ -n "${SBX_SCRIPT_SHA256:-}" && -n "${2:-}" ]] || die "内部命令需要已验证的固定 Release；请使用 --update"
       require_root
       detect_platform
-      set_dist_pin "$2"
+      set_release_pin "$2"
       if [[ "$1" == --apply-update ]]; then
         upgrade_with_lock apply_update "${3:-}"
       else
@@ -3534,8 +3554,8 @@ main() {
       cat <<EOF
 $APP_NAME v$APP_VERSION — sing-box 节点 + 流量面板（Go 后端，单二进制）
 
-安装:   按项目 README 从固定提交下载并校验，再运行本地脚本
-发布页: https://github.com/$DIST_REPO/releases
+安装:   按项目 README 从固定版本下载并校验，再运行本地脚本
+发布页: https://github.com/$RELEASE_REPO/releases
 SBX_RAW_URL 仅为旧版保留，安装及升级不会从它下载。
 菜单:   sbx
 用法:   sbx [选项]
@@ -3559,6 +3579,7 @@ EOF
   detect_platform
   # 已安装 → 菜单；未安装 → 安装
   if [[ -f "$PANEL_CONF" && -x "$SB_BIN" ]]; then
+    [[ ! -d "$APP_DIR/.install-pending" ]] || die "安装未完成，请使用 --repair-install"
     main_menu
   else
     if [[ -n "${SBX_CORE_BIN:-}" && -x "$SBX_CORE_BIN" && -f "${BASH_SOURCE[0]}" ]]; then

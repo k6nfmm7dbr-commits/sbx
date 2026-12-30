@@ -4,20 +4,20 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-export MOCK_TMP="$tmp" MOCK_PIN=1234567890abcdef1234567890abcdef12345678
+export MOCK_TMP="$tmp" MOCK_PIN=v3.0.35
 export SBX_ROOT="$tmp/root" SBX_LOCK="$tmp/node.lock" MOCK_FAIL=none
-unset SBX_SCRIPT_SHA256 SBX_UPDATE_SHA256 SBX_DIST_SHA SBX_RAW_BASE SBX_GH_PROXY SBX_SB_VERSION SBX_CORE_BIN SBX_SB_BIN SBX_NO_SERVICE
+unset SBX_SCRIPT_SHA256 SBX_UPDATE_SHA256 SBX_RELEASE_TAG SBX_RAW_BASE SBX_GH_PROXY SBX_SB_VERSION SBX_CORE_BIN SBX_SB_BIN SBX_NO_SERVICE
 export PATH="$tmp/bin:$PATH"
-mkdir "$tmp/bin" "$tmp/dist"
+mkdir "$tmp/bin" "$tmp/artifacts"
 # Bypass root and pin platform detection to Debian/OpenRC so every external
 # package, firewall and service call below can be checked by a strict mock.
 sed -e 's/^require_root().*/require_root() { :; }/' \
     -e 's/sample<60/sample<3/' \
     -e '/^main "\$@"$/i detect_platform() { OS_FAMILY=debian; PKG=apt; INIT_SYS=openrc; }; sbx_host_runtime() { :; }' \
     "$repo/sbx.sh" > "$tmp/invoker"
-cp "$tmp/invoker" "$tmp/dist/sbx.sh"
-printf '\n# release candidate\n' >> "$tmp/dist/sbx.sh"
-cp "$tmp/dist/sbx.sh" "$tmp/candidate"
+cp "$tmp/invoker" "$tmp/artifacts/sbx.sh"
+printf '\n# release candidate\n' >> "$tmp/artifacts/sbx.sh"
+cp "$tmp/artifacts/sbx.sh" "$tmp/candidate"
 cat > "$tmp/bin/curl" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
@@ -40,12 +40,11 @@ fi
 case "$url" in
   https://api.github.com/repos/k6nfmm7dbr-commits/sbx/releases/latest)
     [[ $MOCK_FAIL != lookup ]] || exit 22
-    echo '{"tag_name":"v3.0.34"}'; exit 0 ;;
-  https://github.com/k6nfmm7dbr-commits/sbx/releases/download/v3.0.34/*|"https://raw.githubusercontent.com/k6nfmm7dbr-commits/sbx/$MOCK_PIN/"*|https://mirror.invalid/bin/sbx-core-linux-amd64)
+    echo '{"tag_name":"v3.0.35"}'; exit 0 ;;
+  https://github.com/k6nfmm7dbr-commits/sbx/releases/download/v3.0.35/*|https://mirror.invalid/bin/sbx-core-linux-amd64)
     for ((i=0; i<${#args[@]}; i++)); do
-      if [[ ${args[i]} == -o ]]; then cp -- "$MOCK_TMP/dist/${url##*/}" "${args[i+1]}"; exit; fi
+      if [[ ${args[i]} == -o ]]; then cp -- "$MOCK_TMP/artifacts/${url##*/}" "${args[i+1]}"; exit; fi
     done ;;
-  'https://api.github.com/repos/k6nfmm7dbr-commits/sbx/git/ref/heads/dist') exit 22 ;;
 esac
 exit 98
 MOCK
@@ -129,7 +128,7 @@ set -euo pipefail
 # Fixture identity (old/new differs only in this line).
 new=1
 if [[ "$1" == version ]]; then
-  echo 'sbx-core v3.0.34'
+  echo 'sbx-core v3.0.35'
   exit 0
 fi
 printf 'core %s %s\n' "$new" "$*" >> "$MOCK_TMP/calls"
@@ -173,8 +172,8 @@ case "$1:$*" in
   *) exit 98 ;;
 esac
 MOCK
-mv "$tmp/new-core" "$tmp/dist/sbx-core-linux-amd64"
-sed 's/^new=1$/new=0/' "$tmp/dist/sbx-core-linux-amd64" > "$tmp/old-core"
+mv "$tmp/new-core" "$tmp/artifacts/sbx-core-linux-amd64"
+sed 's/^new=1$/new=0/' "$tmp/artifacts/sbx-core-linux-amd64" > "$tmp/old-core"
 reset() {
   rm -rf -- "$SBX_ROOT" "$tmp/new-core" "$tmp/sing-box" "$tmp/sbx-panel"
   : > "$tmp/calls"
@@ -197,8 +196,8 @@ reset() {
   printf old-firewall-unit > "$init/sbx-firewall"
   # The panel init script did not exist. Rollback must undo its creation.
   touch "$tmp/sing-box" "$tmp/sbx-panel"
-  cp "$tmp/candidate" "$tmp/dist/sbx.sh"
-  (cd "$tmp/dist"; sha256sum sbx.sh > sbx.sh.sha256; sha256sum sbx-core-linux-amd64 > SHA256SUMS)
+  cp "$tmp/candidate" "$tmp/artifacts/sbx.sh"
+  (cd "$tmp/artifacts"; sha256sum sbx.sh > sbx.sh.sha256; sha256sum sbx-core-linux-amd64 > SHA256SUMS)
 }
 report_fail() { cat "$tmp/out" "$tmp/calls" >&2; echo "FAIL: $*" >&2; exit 1; }
 run() {
@@ -235,11 +234,11 @@ SBX_UPDATE_SHA256=$(sha256sum "$tmp/candidate" | cut -d' ' -f1) \
 SBX_RAW_BASE=https://mirror.invalid/bin run ok
 log '升级完成'
 cmp "$app/sbx.sh" "$tmp/candidate"
-cmp "$bin/sbx-core" "$tmp/dist/sbx-core-linux-amd64"
+cmp "$bin/sbx-core" "$tmp/artifacts/sbx-core-linux-amd64"
 file_is "$app/traffic.db" old-db
 file_is "$app/custom-nodes.json" new-nodes
 [[ $(rg -c '/releases/latest$' "$tmp/calls") == 1 ]]
-[[ $(rg -c "^curl .+/releases/download/v3[.]0[.]34/" "$tmp/calls") == 3 ]]
+[[ $(rg -c "^curl .+/releases/download/v3[.]0[.]35/" "$tmp/calls") == 3 ]]
 [[ $(rg -c '^curl https://mirror.invalid/bin/sbx-core-linux-amd64$' "$tmp/calls") == 1 ]]
 ! rg -q 'service sbx-firewall stop|unexpected rc-update' "$tmp/calls"
 [[ ! -e "$app/.upgrade-transaction" ]]
@@ -254,10 +253,10 @@ MOCK_FAIL=lookup run fail
 log '无法解析官方 Release tag'; restored
 ! rg -q 'curl .*raw.githubusercontent.com' "$tmp/calls"
 reset
-printf '\ncorrupt\n' >> "$tmp/dist/sbx.sh"
+printf '\ncorrupt\n' >> "$tmp/artifacts/sbx.sh"
 run fail; log '分发脚本校验失败'; restored
 reset
-printf '%064d  sbx-core-linux-amd64\n' 4 > "$tmp/dist/SHA256SUMS"
+printf '%064d  sbx-core-linux-amd64\n' 4 > "$tmp/artifacts/SHA256SUMS"
 run fail; log 'sbx-core 校验失败'; restored
 ! rg -q 'service .* stop' "$tmp/calls"
 echo 'PASS: pin or integrity failures cannot mutate a healthy install'
@@ -302,8 +301,8 @@ done
 reset
 # Candidate script identical to installed script; changed backend still runs
 # migration, node commit, service health, and verified rollback.
-cp "$tmp/invoker" "$tmp/dist/sbx.sh"
-(cd "$tmp/dist"; sha256sum sbx.sh > sbx.sh.sha256)
+cp "$tmp/invoker" "$tmp/artifacts/sbx.sh"
+(cd "$tmp/artifacts"; sha256sum sbx.sh > sbx.sh.sha256)
 MOCK_FAIL=health run fail
 rg -q '^core 1 config-migrate$' "$tmp/calls"
 rg -q '^core 1 node commit$' "$tmp/calls"
@@ -331,14 +330,14 @@ run fail; log '存在未完成的访问控制事务'
 echo 'PASS: failed recovery remains explicit and does not overwrite a pending access transaction'
 
 reset
-cat "$tmp/dist/sbx.sh.sha256" >> "$tmp/dup"
-cat "$tmp/dup" >> "$tmp/dist/sbx.sh.sha256"
+cat "$tmp/artifacts/sbx.sh.sha256" >> "$tmp/dup"
+cat "$tmp/dup" >> "$tmp/artifacts/sbx.sh.sha256"
 run fail; log '分发脚本校验失败'; restored
 reset
-cp "$tmp/candidate" "$tmp/dist/sbx.sh"
-printf '\n# distinct release bytes\n' >> "$tmp/dist/sbx.sh"
-(cd "$tmp/dist"; sha256sum sbx.sh > sbx.sh.sha256)
-SBX_DIST_SHA="$MOCK_PIN" run ok
+cp "$tmp/candidate" "$tmp/artifacts/sbx.sh"
+printf '\n# distinct release bytes\n' >> "$tmp/artifacts/sbx.sh"
+(cd "$tmp/artifacts"; sha256sum sbx.sh > sbx.sh.sha256)
+SBX_RELEASE_TAG="$MOCK_PIN" run ok
 ! rg -q '/releases/latest$' "$tmp/calls"
 echo 'PASS: duplicate manifest rejected and explicit pin bypasses ref discovery'
 

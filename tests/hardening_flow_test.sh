@@ -54,8 +54,8 @@ chk_env "含反引号 → 拒绝"                   1 SBX_GH_PROXY 'https://a/`i
 chk_env "含命令替换 → 拒绝"                 1 SBX_GH_PROXY 'https://a/$(id)'
 chk_env "含分号 → 拒绝"                     1 SBX_GH_PROXY "https://a/;rm -rf /"
 
-chk_env "合法 RAW artifact 镜像 → 通过"     0 SBX_RAW_BASE "https://mirror.example/sbx/dist"
-chk_env "RAW 镜像缺 scheme → 拒绝"           1 SBX_RAW_BASE "mirror.example/sbx/dist"
+chk_env "合法 RAW artifact 镜像 → 通过"     0 SBX_RAW_BASE "https://mirror.example/sbx/artifacts"
+chk_env "RAW 镜像缺 scheme → 拒绝"           1 SBX_RAW_BASE "mirror.example/sbx/artifacts"
 chk_env "RAW 镜像含控制/引号字符 → 拒绝"     1 SBX_RAW_BASE 'https://mirror.example/$(id)'
 
 chk_env "合法沙箱前缀 → 通过"               0 SBX_ROOT "/tmp/sbx-sandbox"
@@ -111,9 +111,9 @@ ck "显式哈希 + Linux fd 普通文件入口 → 拒绝" 1 "$rc"
 rc=0
 OUT=$(SBX_GH_PROXY=http://mirror.invalid SBX_RAW_BASE=http://mirror.invalid SBX_RAW_URL=bad \
     SBX_CORE_BIN=./bad SBX_SB_BIN=./bad SBX_RESOLV_CONF=../bad SBX_RESOLVCONF_HEAD=../bad \
-    SBX_DIST_SHA='' SBX_SCRIPT_SHA256='' bash "$TPL" --version 2>&1) || rc=$?
+    SBX_RELEASE_TAG='' SBX_SCRIPT_SHA256='' bash "$TPL" --version 2>&1) || rc=$?
 ck "非法环境变量整体拒绝" 1 "$rc"
-for name in SBX_GH_PROXY SBX_RAW_BASE SBX_RAW_URL SBX_CORE_BIN SBX_SB_BIN SBX_RESOLV_CONF SBX_RESOLVCONF_HEAD SBX_DIST_SHA SBX_SCRIPT_SHA256; do
+for name in SBX_GH_PROXY SBX_RAW_BASE SBX_RAW_URL SBX_CORE_BIN SBX_SB_BIN SBX_RESOLV_CONF SBX_RESOLVCONF_HEAD SBX_RELEASE_TAG SBX_SCRIPT_SHA256; do
   [[ "$OUT" == *"$name"* ]]; ck "汇总报告 $name" 0 $?
 done
 

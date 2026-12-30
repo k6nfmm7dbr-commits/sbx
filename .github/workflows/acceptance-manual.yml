@@ -24,16 +24,16 @@ jobs:
       - id: pack
         run: |
           echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          bash scripts/build-release.sh dist
-          install -m755 sbx.sh dist/
-          (cd dist && sha256sum sbx.sh > sbx.sh.sha256)
-          bash scripts/artifact_check.sh dist
-          digest=$(bash scripts/verify-dist.sh dist)
+          bash scripts/build-release.sh artifacts
+          install -m755 sbx.sh artifacts/
+          (cd artifacts && sha256sum sbx.sh > sbx.sh.sha256)
+          bash scripts/artifact_check.sh artifacts
+          digest=$(bash scripts/verify-release.sh artifacts)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: acceptance-${{ github.run_id }}
-          path: dist/
+          path: artifacts/
           retention-days: 1
   acceptance:
     needs: build
@@ -50,9 +50,9 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: acceptance-${{ github.run_id }}
-          path: dist
+          path: artifacts
       - run: |
-          bash scripts/verify-dist.sh dist "${{ needs.build.outputs.digest }}"
+          bash scripts/verify-release.sh artifacts "${{ needs.build.outputs.digest }}"
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils xorriso
-          bash scripts/release-vm/run.sh "${{ matrix.init }}" dist "${{ needs.build.outputs.revision }}"
+          bash scripts/release-vm/run.sh "${{ matrix.init }}" artifacts "${{ needs.build.outputs.revision }}"

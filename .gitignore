@@ -17,6 +17,6 @@ certs/
 # 编辑器
 .DS_Store
 *.swp
-dist/
+artifacts/
 /tests/node_modules/
 /scripts/__pycache__/

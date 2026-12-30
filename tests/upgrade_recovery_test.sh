@@ -5,7 +5,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d)
 trap 'rm -rf -- "$T"' EXIT
 export T SBX_ROOT="$T/root" SBX_LOCK="$T/node.lock" PATH="$T/mock:$PATH"
-unset SBX_NO_SERVICE SBX_SCRIPT_SHA256 SBX_UPDATE_SHA256 SBX_DIST_SHA
+unset SBX_NO_SERVICE SBX_SCRIPT_SHA256 SBX_UPDATE_SHA256 SBX_RELEASE_TAG
 mkdir "$T/mock"
 rg -v '^main "\$@"$' "$repo/sbx.sh" > "$T/library"
 cat > "$T/driver" <<'DRIVER'
@@ -17,6 +17,8 @@ detect_platform() { INIT_SYS=openrc; }
 sbx_host_runtime() { [[ ${SANDBOX:-0} == 0 ]]; }
 upgrade_preflight() { :; }
 stage_upgrade_binaries() {
+  # Kill the transaction owner, not the timeout wrapper.
+  export TEST_TXN_PID="$BASHPID"
   [[ ${CRASH:-} != stage ]] || kill -KILL "$BASHPID"
   cp -- "$T/new-core" "$UPGRADE_DIR/stage/sbx-core"
 }
@@ -32,7 +34,7 @@ upgrade_health() {
 case "$1" in
   update)
     detect_platform
-    DIST_SHA=1234567890abcdef1234567890abcdef12345678
+    RELEASE_TAG=v3.0.35
     upgrade_with_lock apply_update --force ;;
   status) shift; upgrade_recovery_status "$@" ;;
   restore) shift; upgrade_recovery_restore "$@" ;;
@@ -107,7 +109,7 @@ case "$*" in
     printf 'candidate\n' > "$SBX_DIR/custom path/nodes.json.candidate"
     printf 'new\n' > "${SBX_SB_CONF%/*}/rulesets/cache"
     printf 'new-db\n' > "$SBX_DIR/private-data"
-    if [[ ${CRASH:-} == dirty ]]; then kill -KILL "$PPID"; fi
+    if [[ ${CRASH:-} == dirty ]]; then kill -KILL "${TEST_TXN_PID:?}"; fi
     # A normal committed update clears its candidate.
     rm -f -- "$SBX_DIR/custom path/nodes.json.candidate" ;;
   *) exec "$T/old-core" "$@" ;;

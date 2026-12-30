@@ -57,24 +57,24 @@ mksums "$GOOD_HASH  sbx-core-linux-amd64"
 verify_core_checksum "$TMPD/not-exist" "$TMPD/SUMS" "sbx-core-linux-amd64" 2>/dev/null; ck "二进制缺失 → 失败" 1 $?
 
 # 6. 模拟完整安装器流程（amd64）：下载产物目录 + SHA256SUMS → 校验通过
-mkdir -p "$TMPD/dist"
-for a in amd64 arm64 armv7 armv6 386 s390x riscv64; do printf 'bin-%s\n' "$a" > "$TMPD/dist/sbx-core-linux-$a"; done
-( cd "$TMPD/dist" && sha256sum sbx-core-linux-* > SHA256SUMS )
+mkdir -p "$TMPD/artifacts"
+for a in amd64 arm64 armv7 armv6 386 s390x riscv64; do printf 'bin-%s\n' "$a" > "$TMPD/artifacts/sbx-core-linux-$a"; done
+( cd "$TMPD/artifacts" && sha256sum sbx-core-linux-* > SHA256SUMS )
 ALL_OK=0
 for a in amd64 arm64 armv7 armv6 386 s390x riscv64; do
-  verify_core_checksum "$TMPD/dist/sbx-core-linux-$a" "$TMPD/dist/SHA256SUMS" "sbx-core-linux-$a" 2>/dev/null || ALL_OK=1
+  verify_core_checksum "$TMPD/artifacts/sbx-core-linux-$a" "$TMPD/artifacts/SHA256SUMS" "sbx-core-linux-$a" 2>/dev/null || ALL_OK=1
 done
 ck "全架构模拟安装器校验 → 全部通过" 0 $ALL_OK
 
 # 篡改一个产物后必须能发现
-printf 'tampered' >> "$TMPD/dist/sbx-core-linux-386"
+printf 'tampered' >> "$TMPD/artifacts/sbx-core-linux-386"
 TAMPER=0
-verify_core_checksum "$TMPD/dist/sbx-core-linux-386" "$TMPD/dist/SHA256SUMS" "sbx-core-linux-386" 2>/dev/null || TAMPER=1
+verify_core_checksum "$TMPD/artifacts/sbx-core-linux-386" "$TMPD/artifacts/SHA256SUMS" "sbx-core-linux-386" 2>/dev/null || TAMPER=1
 ck "篡改产物 → 被检出" 1 $TAMPER
 
 # 7. 在线升级脚本校验 helper：哈希缺失/不匹配 fail-closed，匹配才成功
 SCRIPT="$TMPD/remote-sbx.sh"
-printf '#!/usr/bin/env bash\nAPP_VERSION="3.0.34"\n' > "$SCRIPT"
+printf '#!/usr/bin/env bash\nAPP_VERSION="3.0.35"\n' > "$SCRIPT"
 SCRIPT_HASH=$(sha256_of "$SCRIPT")
 verify_remote_script "$SCRIPT" "" "测试空锚" 2>/dev/null; ck "脚本哈希为空 → 失败" 1 $?
 verify_remote_script "$SCRIPT" "$(printf 'b%.0s' {1..64})" "测试错误锚" 2>/dev/null; ck "脚本哈希不匹配 → 失败" 1 $?
