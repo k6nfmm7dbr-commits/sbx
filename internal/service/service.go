@@ -144,6 +144,11 @@ func Serve() int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	var tools sync.WaitGroup
+	if cfg.Token != "" {
+		tools.Go(func() { apiServer.RunIPRecords(ctx) })
+		tools.Go(func() { apiServer.RunBackups(ctx) })
+	}
 	dnsDone := make(chan struct{})
 	go func() { defer close(dnsDone); forwardStore.RunDNS(ctx) }()
 	meterDone := make(chan struct{})
@@ -222,6 +227,7 @@ func Serve() int {
 		exitCode = 1
 	}
 	reload("", nil)
+	tools.Wait()
 	<-dnsDone
 	<-meterDone
 	if notifierDone != nil {

@@ -22,7 +22,7 @@ var (
 )
 
 func initAssetCache() {
-	for _, name := range []string{"index.html", "login.html", "app.js", "login.js", "style.css"} {
+	for _, name := range []string{"index.html", "login.html", "app.js", "login.js", "style.css", "iprecord.js", "iprecord.css", "backup.js", "backup.css", "bulk.js", "bulk.css"} {
 		data, err := assetBytesUncached(name)
 		if err != nil {
 			slog.Warn("预加载静态资源失败", "name", name, "err", err)

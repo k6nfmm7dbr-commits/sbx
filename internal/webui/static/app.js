@@ -677,7 +677,7 @@ var manageSelected = {};
 function setManageSelectMode(on) {
   manageSelectMode = on;
   if (!on) manageSelected = {};
-  document.getElementById('node-batch-manage').textContent = on ? '退出批量管理' : '批量管理';
+  document.getElementById('node-batch-manage').textContent = on ? '取消选择' : '多选删除';
   document.getElementById('node-batch-manage').classList.toggle('on', on);
   document.getElementById('node-batch-delete').classList.add('hidden');
   renderManageNodes();

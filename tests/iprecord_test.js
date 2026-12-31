@@ -1,0 +1,47 @@
+'use strict';
+const assert = require('node:assert/strict');
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
+const {JSDOM} = require('jsdom');
+
+(async () => {
+  const dom = new JSDOM('<button id="iprecord-open">历史</button>', {runScripts:'outside-only'});
+  const w = dom.window, doc = w.document;
+  w.HTMLDialogElement.prototype.showModal = function () {this.open = true;};
+  w.HTMLDialogElement.prototype.close = function () {this.open = false;};
+  const calls = [];
+  const config = {enabled:false, telegram:false, revision:0};
+  const record = {id:3, kind:'forward', source:9, ip:'192.0.2.8', first:10, last:40, seconds:30, note:'<img src=x>', new:true, action:'denylist', revision:'r'};
+  w.fetch = async (url, options) => {
+    const body = options.body && JSON.parse(options.body);
+    calls.push({url, body});
+    if (url.endsWith('/config')) Object.assign(config, body);
+    return {ok:true, json:async () => ({records:[record], more:true, config})};
+  };
+  w.eval(readFileSync(join(__dirname, '../internal/webui/static/iprecord.js'), 'utf8'));
+  doc.dispatchEvent(new w.Event('DOMContentLoaded'));
+  const by = id => doc.getElementById(id);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 0);
+  by('iprecord-open').click(); await tick();
+  assert.equal(calls.length, 1);
+  assert.equal(doc.querySelector('img'), null);
+  assert.match(by('ipr-rows').textContent, /陌生/);
+  assert.equal(by('ipr-tg').disabled, true);
+  by('ipr-enabled').click(); by('ipr-save').click(); await tick();
+  assert.deepEqual(calls[1].body, {enabled:true, telegram:false, revision:0});
+  by('ipr-next').click(); await tick(); assert.match(calls.at(-1).url,/page=2/);
+  by('ipr-new').click(); await tick(); assert.match(calls.at(-1).url,/page=1.*new=1/);
+  w.prompt = () => '办公室';
+  doc.querySelector('article button').click(); await tick();
+  assert.deepEqual(calls.at(-2).body, {id:3, old:record.note, note:'办公室'});
+  const count = calls.length;
+  w.confirm = () => false;
+  doc.querySelector('article button:last-child').click(); await tick(); assert.equal(calls.length,count);
+  w.confirm = () => true;
+  doc.querySelector('article button:last-child').click(); await tick();
+  assert.deepEqual(calls.at(-2).body, {id:3, action:'denylist', revision:'r'});
+  by('ipr-close').click(); assert.equal(by('iprecord-dialog').open,false);
+  w.close();
+  console.log('iprecord UI OK');
+})().catch(e => {console.error(e); process.exitCode = 1;});

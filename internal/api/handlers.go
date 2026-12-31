@@ -106,6 +106,23 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, route string)
 		return
 	}
 
+	// Sensitive tooling never accepts an empty panel credential, even in
+	// explicitly enabled anonymous mode. Run after Origin and auth checks.
+	if panelTool(route) {
+		if s.token() == "" {
+			s.sendJSON(w, r, 403, map[string]string{"error": "请先设置面板令牌"})
+			return
+		}
+		switch {
+		case toolPath(route, "/api/ip-records"):
+			s.handleIPRecord(w, r)
+		case toolPath(route, "/api/backups"):
+			s.handleBackup(w, r)
+		case route == "/api/bulk":
+			s.handleBulk(w, r)
+		}
+		return
+	}
 	if route == "/api/telegram/config" {
 		if r.Method == http.MethodGet {
 			v, err := config.TelegramSettingsView()

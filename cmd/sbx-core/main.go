@@ -74,6 +74,11 @@ func main() {
 			usageFatal()
 		}
 		must(inspectDatabase(""))
+	case "offline-restore":
+		if len(args) != 3 {
+			usageFatal()
+		}
+		must(restoreOffline(args[1], args[2]))
 	case "db-backup":
 		if len(args) != 2 {
 			usageFatal()

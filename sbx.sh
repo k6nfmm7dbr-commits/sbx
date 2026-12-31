@@ -7,7 +7,7 @@
 set -Eeuo pipefail
 
 APP_NAME="SBX"
-APP_VERSION="3.0.41"
+APP_VERSION="3.0.42"
 
 # SBX_ROOT 仅用于测试/沙箱安装（把整套目录挪到前缀下），正常安装留空
 ROOT="${SBX_ROOT:-}"
@@ -1819,6 +1819,22 @@ database_check() {
   timeout -k 5 "$((budget+30))" "$1" db-check
 }
 
+sbx_restore_locked() {
+  local id="${1:-}" scope="${2:-}" service answer
+  [[ $# == 2 && $id =~ ^[mair][0-9a-f]{64}$ && $scope =~ ^(config|db|forward)$ ]] || die '用法：sbx --restore ID config|forward|db'
+  sbx_host_runtime || die '仅支持真实受管主机离线恢复'
+  upgrade_inspect && [[ $UPGRADE_STATE == none ]] && ! upgrade_recovery_blocked || die '请先完成其他恢复'
+  upgrade_parent_chain "$APP_DIR" && upgrade_parent_chain "$SB_DIR" && upgrade_owned "$CORE_BIN" file || die '安装目录异常'
+  [[ -t 0 ]] || die '请在 SSH 交互终端确认'
+  printf '仅恢复可信本机配置或已验证来源的历史。范围 %s，快照 %s。请确保无外部写入、自动重启及其他维护任务。\n' "$scope" "$id"
+  read -r -p '输入 RESTORE 确认覆盖所选数据：' answer && [[ $answer == RESTORE ]] || die '已取消'
+  for service in sbx-panel sing-box; do
+    [[ $(upgrade_service_state "$service") == 0 ]] || die "请先停止 $service 并确认服务状态"
+  done
+  "$CORE_BIN" offline-restore "$id" "$scope" || die '恢复失败，请保持停机并检查回滚命令'
+  ok '数据已恢复，服务仍停机。核对节点、证书、转发与访问策略；运行 sbx --apply-firewall 成功后再启动 sing-box、sbx-panel。'
+}
+
 sbx_backup() (
   umask 077
   local base="$ROOT/var/backups" dir db nodes nft item
@@ -3261,6 +3277,7 @@ main() {
     --upgrade-status) shift; upgrade_status "$@"; exit $? ;;
     --recover-upgrade) shift; upgrade_recover "$@"; exit $? ;;
     --doctor) require_root; detect_platform; sbx_doctor; exit $? ;;
+    --restore) shift; require_root; detect_platform; upgrade_with_lock sbx_restore_locked "$@"; exit $? ;;
     --backup) require_root; detect_platform; upgrade_with_lock sbx_backup; exit $? ;;
     --repair-install)
       require_root; detect_platform
@@ -3297,6 +3314,7 @@ SBX_RAW_URL 仅为旧版保留，安装及升级不会从它下载。
   --upgrade-status   查看中断的升级事务
   --recover-upgrade  显式恢复中断的升级事务
   --doctor           检查服务、磁盘、数据库和 Release
+  --restore ID 范围  离线恢复面板快照（config 节点与策略 / forward 转发 / db 流量历史）
   --backup           备份配置与 SQLite 数据库
   --repair-install   修复未完成的安装
   --show             命令行查看流量统计

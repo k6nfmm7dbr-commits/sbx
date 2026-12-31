@@ -8,12 +8,12 @@ import (
 	"io/fs"
 )
 
-//go:embed static/index.html static/login.html static/app.js static/access.js static/login.js static/style.css static/tma.html static/tma.js static/tma.css
-//go:embed static/manifest.json
+//go:embed static/index.html static/login.html static/tma.html
+//go:embed static/*.css static/*.js static/manifest.json
 //go:embed static/icons
 var embedded embed.FS
 
-// FS 返回以 "web/" 为根的前端文件系统。
+// FS 返回以 "static/" 为根的前端文件系统。
 func FS() fs.FS {
 	sub, err := fs.Sub(embedded, "static")
 	if err != nil {

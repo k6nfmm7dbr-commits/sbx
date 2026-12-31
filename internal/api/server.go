@@ -164,6 +164,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveRoutes 是实际路由逻辑（已处于 request-id / panic 恢复保护之下）。
+func toolPath(path, base string) bool { return path == base || strings.HasPrefix(path, base+"/") }
+func panelTool(path string) bool {
+	return toolPath(path, "/api/ip-records") || toolPath(path, "/api/backups") || path == "/api/bulk"
+}
+
 func (s *Server) serveRoutes(w http.ResponseWriter, r *http.Request) {
 	route := strings.TrimRight(r.URL.Path, "/")
 	if route == "" {
@@ -205,13 +210,13 @@ func (s *Server) serveRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 		s.handleGet(w, r, route)
 	case http.MethodPost:
-		if strings.HasPrefix(route, "/api/nodes") || strings.HasPrefix(route, "/api/port-forwards") || route == "/api/telegram/test" || route == "/api/logout" || route == "/api/rule-data" {
+		if panelTool(route) || strings.HasPrefix(route, "/api/nodes") || strings.HasPrefix(route, "/api/port-forwards") || route == "/api/telegram/test" || route == "/api/logout" || route == "/api/rule-data" {
 			s.handleAPI(w, r, route)
 			return
 		}
 		s.handlePost(w, r, route)
 	case http.MethodDelete:
-		if strings.HasPrefix(route, "/api/nodes/") || strings.HasPrefix(route, "/api/port-forwards/") {
+		if panelTool(route) || strings.HasPrefix(route, "/api/nodes/") || strings.HasPrefix(route, "/api/port-forwards/") {
 			s.handleAPI(w, r, route)
 			return
 		}
@@ -315,6 +320,10 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, route string)
 		}
 		s.send(w, r, http.StatusOK, "text/html; charset=utf-8", data)
 
+	case "/iprecord.js", "/backup.js", "/bulk.js":
+		s.serveAsset(w, r, route[1:], "application/javascript; charset=utf-8")
+	case "/iprecord.css", "/backup.css", "/bulk.css":
+		s.serveAsset(w, r, route[1:], "text/css; charset=utf-8")
 	case "/app.js":
 		s.serveAsset(w, r, "app.js", "application/javascript; charset=utf-8")
 

@@ -1,0 +1,17 @@
+#backup-sheet{margin:auto;width:min(470px,95vw);max-height:88dvh;overflow:auto;padding:16px;border:none;border-radius:22px;background:var(--bg);color:var(--text);box-shadow:var(--sheet-shadow);font-size:14px;overscroll-behavior:contain}
+#backup-sheet::backdrop{background:var(--scrim);backdrop-filter:blur(5px)}
+#backup-sheet section{background:var(--surface);padding:12px;border-radius:16px;margin:9px 0}
+#backup-sheet div:not(#bk-list){display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap}
+#backup-sheet strong{font-size:18px}
+#backup-sheet p,#backup-sheet small{font-size:13px;color:var(--text-3);line-height:1.55;margin:5px 0}
+#backup-sheet summary,#backup-sheet button{color:var(--accent);cursor:pointer;font-weight:600}
+#backup-sheet button,#backup-sheet input,#backup-sheet select{font:inherit;width:auto;min-height:36px;border:0;padding:5px 9px;border-radius:10px;background:var(--surface-2)}
+#backup-sheet select,#backup-sheet input{color:inherit;max-width:100%}
+#backup-sheet #bk-create{background:var(--accent);color:var(--surface)}
+#backup-sheet #bk-file{width:65%;font-size:12px}
+#backup-sheet #bk-pass{width:100%;margin:8px 0;font-size:16px}
+#backup-sheet #bk-keep{width:4em}
+#backup-sheet code{display:block;overflow-wrap:anywhere;user-select:all;background:var(--accent-soft);padding:10px;margin-top:8px;border-radius:10px}
+#backup-sheet code:empty,#backup-sheet p:empty{display:none}
+#backup-sheet [role=status]{position:sticky;top:0;color:var(--accent);background:var(--accent-soft);padding:8px;border-radius:10px}
+#backup-sheet[aria-busy] button:not(#bk-close){opacity:.6;cursor:wait}

@@ -1,0 +1,24 @@
+#bulk-dialog{margin:auto;width:min(94vw,580px);max-width:none;max-height:90dvh;border:0;border-radius:22px;background:var(--surface);color:var(--text);padding:0;box-shadow:var(--sheet-shadow);font-size:.94rem;line-height:1.5;overflow-wrap:anywhere;overscroll-behavior:contain}
+#bulk-dialog::backdrop{background:var(--scrim)}
+#bulk-dialog header,.bulk-line{display:flex;align-items:center;gap:8px;justify-content:space-between}
+#bulk-dialog header{padding:12px 18px;background:var(--surface);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:1;font-size:1.06rem}
+#bulk-dialog form,#bulk-dialog>section{padding:16px}
+#bulk-dialog [hidden]{display:none}
+#bulk-dialog :is(input:not([type=checkbox]),textarea,select){display:block;width:100%;min-width:0;padding:10px 12px;background:var(--surface-2);color:inherit;border:1px solid var(--line);border-radius:12px;margin:6px 0;font:inherit;font-size:16px}
+#bulk-dialog input[type=checkbox]{appearance:auto;accent-color:var(--accent);flex:none;width:20px;height:20px}
+#bulk-dialog label:has(input[type=checkbox]){display:flex;gap:10px;min-height:44px;align-items:center;cursor:pointer;padding:8px}
+#bulk-list{overflow:auto;max-height:32dvh;padding:6px;background:var(--surface-2);border-radius:14px;margin:6px 0;overscroll-behavior:contain}
+#bulk-list label{border-radius:10px;font-size:.88rem}
+#bulk-list label:has(:checked){background:var(--accent-soft);color:var(--accent)}
+#bulk-dialog .mini-btn{white-space:nowrap;min-height:40px;flex:none}
+#bulk-note,#bulk-fields,#bulk-review p{font-size:.86rem;color:var(--text-2);margin:10px 0}
+#bulk-dialog ol{margin:12px 0;padding-left:25px;max-height:42dvh;overflow:auto}
+#bulk-dialog li{padding:8px 0;border-bottom:1px solid var(--line)}
+#bulk-dialog [role=alert],#bulk-dialog .bulk-error{color:var(--bad)}
+#bulk-run{width:100%;margin-top:10px}
+#bulk-dialog button:disabled{opacity:.48;cursor:default}
+#bulk-dialog>section button{margin:8px 8px 0 0}
+#bulk-dialog #bulk-confirm{background:var(--accent);color:var(--paper)}
+#bulk-dialog #bulk-confirm.danger{background:var(--bad-fill)}
+.forward-actions .bulk-copy{border:0;background:none;color:var(--accent);padding:0 6px;min-height:44px}
+@media(max-width:600px){#bulk-dialog{width:100%;margin:auto auto 0;border-radius:22px 22px 0 0;padding-bottom:env(safe-area-inset-bottom)}}

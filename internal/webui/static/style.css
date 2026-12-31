@@ -1049,8 +1049,16 @@ body:has(.forward-modal-mask.show,.drawer.on,.typed-confirm-mask.show) .dock{vis
 @media(min-width:700px){.forward-modal-mask{align-items:center}.forward-modal{border-radius:22px;padding-inline:22px}.forward-modal h3{padding:22px 0;text-align:left}.forward-modal h3:before{display:none}.forwarding-panel .manage-list{grid-template-columns:repeat(2,minmax(0,1fr))}#telegram-settings{grid-template-columns:1fr 1fr}#telegram-settings :is(.panel-head,.manage-actions,.hint){grid-column:1/-1}#telegram-settings .manage-actions{max-width:320px;justify-self:end}}
 @media(min-width:980px){body:not(.login-body){padding-inline-start:calc(var(--rail) + 24px)}.dock.dock-tabs{width:var(--rail);grid-template-columns:1fr;align-content:start;padding:18px 12px;border-radius:20px;gap:5px;box-shadow:var(--elev);background:var(--surface)}.dock.dock-tabs .tab{gap:11px;padding:0 14px;min-height:46px;font-size:.96rem;border-radius:12px}.wrap{padding:28px 30px}.hero{padding:24px}.stats .stat{padding:14px 10px}.stats .stat-head{font-size:.8rem}.screen-head{margin-bottom:20px}}
 
-#bot-entry{display:flex;align-items:center;gap:10px;width:100%;min-height:54px;padding:0 var(--pad);margin-bottom:14px;background:var(--surface);color:var(--text);border:0;border-radius:var(--tile);font-size:1rem;font-weight:550;cursor:pointer}
-#bot-entry small{margin-left:auto;font-weight:400}#bot-entry span:last-child{font-size:1.5rem;color:var(--text-3)}
+/* Compact shared toolbar: no extra navigation tab. */
+.sbx-tools{display:grid;grid-template-columns:1fr 1fr 1.15fr;padding:8px 0;border:1px solid var(--hair);background:var(--surface);border-radius:var(--tile);margin-bottom:12px}
+.sbx-tools button{min-height:54px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:5px;color:var(--text);font:550 13px system-ui;background:transparent;border:0;cursor:pointer;padding:0 4px}
+.sbx-tools button+button{border-left:1px solid var(--hair)}.sbx-tools button:active{color:var(--accent)}
+.sbx-tools svg{height:20px;width:20px;fill:none;stroke:var(--accent);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.sbx-tools #telegram-token-state{font-size:12px;font-weight:400;color:var(--text-2)}
+.sbx-list-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.sbx-list-head h2{margin:0 auto 0 0;font-size:1rem}
+.sbx-list-head button:not(.btn){background:transparent;border:0;min-height:44px;padding:0 3px;color:var(--accent);font:550 14px system-ui;cursor:pointer}
+.sbx-list-head #forward-create-open{font-size:14px;padding-inline:12px}
+body:has(dialog[open]) .dock{visibility:hidden}body:has(dialog[open]){overflow:hidden}
 #bot-dialog{margin:auto;padding:0;width:min(94vw,510px);max-width:none;max-height:90dvh;color:var(--text);background:var(--surface);border:0;border-radius:22px;box-shadow:var(--sheet-shadow)}
 #bot-dialog::backdrop{background:var(--scrim)}#bot-close{color:var(--accent);background:none;border:0;min-height:44px;min-width:44px;font-size:1rem;font-weight:600;cursor:pointer}
 body:has(#bot-dialog[open]){overflow:hidden}body:has(#bot-dialog[open]) .dock{visibility:hidden}
