@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 )
 
 type Rule struct {
+	ResolvedIP string  `json:"resolved_ip,omitempty"`
 	Policy     *Policy `json:"policy"`
 	ID         int64   `json:"id"`
 	Name       string  `json:"name"`
@@ -37,11 +39,18 @@ type Applier interface {
 }
 type NftApplyFunc func(context.Context, string) error
 
-func (f NftApplyFunc) Apply(ctx context.Context, rules []Rule) error { return f(ctx, RenderNFT(rules)) }
+func (f NftApplyFunc) Apply(ctx context.Context, rules []Rule) error {
+	script := RenderNFT(rules)
+	if script == "" {
+		return ErrInvalid
+	}
+	return f(ctx, script)
+}
 
 type Store struct {
+	dns         atomic.Pointer[answers]
+	lookup      func(context.Context, string, string) ([]netip.Addr, error)
 	meter       *Meter
-	lastStats   map[int64]Stats
 	active      bool
 	samplingOK  bool
 	mu          sync.Mutex
@@ -81,6 +90,9 @@ func Validate(r Rule) error {
 	}
 	a := net.ParseIP(r.ListenIP)
 	b := net.ParseIP(r.TargetIP)
+	if a != nil && b == nil && validHost(r.TargetIP) {
+		return nil
+	}
 	if a == nil || b == nil || b.IsUnspecified() || b.IsMulticast() {
 		return fmt.Errorf("%w: ip", ErrInvalid)
 	}
@@ -94,7 +106,16 @@ type reader interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func (s *Store) List(ctx context.Context) ([]Rule, error) { return list(ctx, s.db) }
+func (s *Store) List(ctx context.Context) ([]Rule, error) {
+	rs, err := list(ctx, s.db)
+	m := s.currentDNS()
+	for i, r := range rs {
+		if r.Enabled {
+			rs[i].ResolvedIP = m[r.dnsKey()]
+		}
+	}
+	return rs, err
+}
 func list(ctx context.Context, q reader) ([]Rule, error) {
 	rows, e := q.QueryContext(ctx, `SELECT id,name,protocol,listen_ip,listen_port,target_ip,target_port,enabled,policy FROM sbx_forward ORDER BY id`)
 	if e != nil {
@@ -130,13 +151,20 @@ func conflict(a, b Rule) bool {
 	x, y := net.ParseIP(a.ListenIP), net.ParseIP(b.ListenIP)
 	return (x.To4() == nil) == (y.To4() == nil) && (x.Equal(y) || x.IsUnspecified() || y.IsUnspecified())
 }
-func (s *Store) applyRules(ctx context.Context, rs []Rule) error {
+func (s *Store) applyRules(ctx context.Context, rs []Rule, m answers) error {
+	rs = append([]Rule(nil), rs...)
 	for i, r := range rs {
 		if !r.Enabled {
 			continue
 		}
 		if e := Validate(r); e != nil {
 			return e
+		}
+		r.ResolvedIP = m[r.dnsKey()]
+		var err error
+		rs[i], err = numeric(r)
+		if err != nil {
+			return err
 		}
 		for _, other := range rs[:i] {
 			if other.Enabled && conflict(r, other) {
@@ -167,22 +195,42 @@ func (s *Store) applyRules(ctx context.Context, rs []Rule) error {
 }
 func (s *Store) Ready() bool { return !s.unavailable.Load() }
 func (s *Store) Restore(ctx context.Context) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rs, e := s.List(ctx)
-	if e == nil && s.meter != nil {
-		s.lastStats, e = s.meter.Stats(ctx)
-		s.samplingOK = e == nil
+	err := s.refresh(ctx, true)
+	if err != nil {
+		s.unavailable.Store(true)
 	}
-	if e == nil {
-		e = s.applyRules(ctx, rs)
-	}
-	s.unavailable.Store(e != nil)
-	return e
+	return err
 }
-func (s *Store) change(ctx context.Context, query string, args ...any) (int64, error) {
+func (s *Store) change(ctx context.Context, idHint int64, edit *Rule, on bool, query string, args ...any) (int64, error) {
+	version := s.dns.Load()
+	preview, e := list(ctx, s.db)
+	if e != nil {
+		return 0, e
+	}
+	if idHint == 0 && edit != nil && edit.ID == 0 {
+		preview = append(preview, *edit)
+	} else {
+		for i, r := range preview {
+			if r.ID == idHint {
+				if edit != nil {
+					preview[i].ListenIP = edit.ListenIP
+					preview[i].TargetIP = edit.TargetIP
+				} else {
+					preview[i].Enabled = on
+				}
+			}
+		}
+	}
+	previous := s.currentDNS()
+	next, e := s.resolve(ctx, preview, previous, false)
+	if e != nil {
+		return 0, e
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if version != s.dns.Load() {
+		return 0, fmt.Errorf("%w: 规则已变化，请重试", ErrConflict)
+	}
 	if s.active && s.meter != nil {
 		if e := s.capture(ctx); e != nil {
 			s.samplingOK = false
@@ -209,7 +257,7 @@ func (s *Store) change(ctx context.Context, query string, args ...any) (int64, e
 	if e != nil {
 		return 0, e
 	}
-	if e = s.applyRules(ctx, rs); e != nil {
+	if e = s.applyRules(ctx, rs, next); e != nil {
 		return 0, e
 	}
 	if e = tx.Commit(); e != nil {
@@ -217,11 +265,12 @@ func (s *Store) change(ctx context.Context, query string, args ...any) (int64, e
 		defer cancel()
 		old, err := s.List(rc)
 		if err == nil {
-			err = s.applyRules(rc, old)
+			err = s.applyRules(rc, old, previous)
 		}
 		s.unavailable.Store(err != nil)
 		return 0, errors.Join(e, err)
 	}
+	s.dns.Store(&next)
 	s.unavailable.Store(false)
 	return id, nil
 }
@@ -230,7 +279,9 @@ func (s *Store) Create(ctx context.Context, r Rule) (Rule, error) {
 		return Rule{}, e
 	}
 	r.Protocol = strings.ToLower(r.Protocol)
-	id, e := s.change(ctx, `INSERT INTO sbx_forward(name,protocol,listen_ip,listen_port,target_ip,target_port,enabled,policy) VALUES(?,?,?,?,?,?,?,?)`, r.Name, r.Protocol, r.ListenIP, r.ListenPort, r.TargetIP, r.TargetPort, r.Enabled, encode(r.Policy))
+	r.ID = 0
+	r.ResolvedIP = ""
+	id, e := s.change(ctx, 0, &r, false, `INSERT INTO sbx_forward(name,protocol,listen_ip,listen_port,target_ip,target_port,enabled,policy) VALUES(?,?,?,?,?,?,?,?)`, r.Name, r.Protocol, r.ListenIP, r.ListenPort, r.TargetIP, r.TargetPort, r.Enabled, encode(r.Policy))
 	r.ID = id
 	return r, e
 }
@@ -239,24 +290,38 @@ func (s *Store) Update(ctx context.Context, r Rule) (Rule, error) {
 		return r, e
 	}
 	r.Protocol = strings.ToLower(r.Protocol)
+	r.ResolvedIP = ""
+	if r.ID <= 0 {
+		return r, ErrNotFound
+	}
 	var payload any
 	if r.Policy != nil {
 		payload = encode(r.Policy)
 	}
-	_, e := s.change(ctx, `UPDATE sbx_forward SET name=?,protocol=?,listen_ip=?,listen_port=?,target_ip=?,target_port=?,policy=COALESCE(?,policy),updated_at=unixepoch() WHERE id=?`, r.Name, r.Protocol, r.ListenIP, r.ListenPort, r.TargetIP, r.TargetPort, payload, r.ID)
+	_, e := s.change(ctx, r.ID, &r, false, `UPDATE sbx_forward SET name=?,protocol=?,listen_ip=?,listen_port=?,target_ip=?,target_port=?,policy=COALESCE(?,policy),updated_at=unixepoch() WHERE id=?`, r.Name, r.Protocol, r.ListenIP, r.ListenPort, r.TargetIP, r.TargetPort, payload, r.ID)
 	return r, e
 }
 func (s *Store) Delete(ctx context.Context, id int64) error {
-	_, e := s.change(ctx, `DELETE FROM sbx_forward WHERE id=?`, id)
+	_, e := s.change(ctx, id, nil, false, `DELETE FROM sbx_forward WHERE id=?`, id)
 	return e
 }
 func (s *Store) SetEnabled(ctx context.Context, id int64, on bool) error {
-	_, e := s.change(ctx, `UPDATE sbx_forward SET enabled=?,updated_at=unixepoch() WHERE id=?`, on, id)
+	_, e := s.change(ctx, id, nil, on, `UPDATE sbx_forward SET enabled=?,updated_at=unixepoch() WHERE id=?`, on, id)
 	return e
 }
 
 // Replace only the two owned tables in the same nft transaction.
 func RenderNFT(rs []Rule) string {
+	rs = append([]Rule(nil), rs...)
+	for i, r := range rs {
+		if r.Enabled {
+			var err error
+			rs[i], err = numeric(r)
+			if err != nil {
+				return ""
+			}
+		}
+	}
 	var b strings.Builder
 	for _, family := range []string{"ip", "ip6"} {
 		name := "sbx_forward"

@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS node_policy (
 `
 
 // DB 包装 *sql.DB。SQLite 是单写者数据库，这里把连接数限制为 1：
-// 采集写入与 API 查询天然串行（表都很小），彻底规避 SQLITE_BUSY，
+// 采集写入与 API 查询天然串行（历史查询需走索引），彻底规避 SQLITE_BUSY，
 // busy_timeout 仅在与其他进程（如迁移期共存的旧面板）竞争时兜底。
 type DB struct {
 	*sql.DB
@@ -147,7 +147,7 @@ func Open(path string) (*DB, error) {
 func (d *DB) Path() string { return d.path }
 
 // MaintenanceDB returns a separate single-connection pool for bounded,
-// best-effort retention work. It does not migrate or change journal mode.
+// independent access. It does not migrate or change journal mode.
 // The short busy timeout lets existing SQLite writers win rather than tying
 // up the collector's connection. The caller must close the returned pool.
 func (d *DB) MaintenanceDB() *sql.DB {
@@ -200,8 +200,11 @@ func (d *DB) migrate() error {
 		}
 	}
 	// 升级前的旧样本没有真实耗时，不能用于实时速率计算；daily/totals 不受影响。
-	if _, err := tx.Exec("UPDATE samples SET valid=0 WHERE duration_ms<=0"); err != nil {
-		return err
+	// 只在补列的同一事务中修复，不在每次启动时重扫全部样本。
+	if !cols["duration_ms"] || !cols["valid"] {
+		if _, err := tx.Exec("UPDATE samples SET valid=0 WHERE duration_ms<=0"); err != nil {
+			return err
+		}
 	}
 	// node_policy 收敛为「节点暂停 / IP limit / rate limit」。旧版 quota 字段不再读取。
 	// 先补齐当前保留字段，再重建表丢弃 quota_*，兼容所有已发布的旧 schema；

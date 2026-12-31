@@ -9,10 +9,6 @@ import (
 	"github.com/k6nfmm7dbr-commits/sbx/internal/traffic"
 )
 
-// domainQueryMaxDays 是域名查询允许的最大回溯天数，与 traffic 包的域名保留期对齐
-// （更早的日期必然没有数据）。
-const domainQueryMaxDays = 180
-
 // handleNodeDomains 返回某个节点在某段时间里访问过的域名及其流量，按流量倒序。
 //
 // 两个互斥的查询方式：`day=YYYY-MM-DD` 查指定的一天（面板日历用这个），
@@ -38,7 +34,7 @@ func (s *Server) handleNodeDomains(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	loc := traffic.Location(s.cfg.TZ)
+	loc := time.UTC // 对统计日标签做公历加减，不受夏令时影响
 	today := traffic.TodayAt(s.cfg.TZ, time.Now())
 	from, to, days := today, today, 1
 	// day 优先：面板日历选中某一天时带的就是它，语义是「就这一天」。
@@ -48,35 +44,33 @@ func (s *Server) handleNodeDomains(w http.ResponseWriter, r *http.Request) {
 			s.sendJSON(w, r, http.StatusBadRequest, map[string]string{"error": "day 需为 YYYY-MM-DD"})
 			return
 		}
-		// 与 days 上限同口径：day 也不能越过保留期（记录只存 180 天，
-		// 更早的日期查了也是空），未来日期则纯属无效输入。
-		// YYYY-MM-DD 字典序即时间序，直接比较。
-		if t, perr := time.ParseInLocation("2006-01-02", today, loc); perr == nil {
-			earliest := t.AddDate(0, 0, -(domainQueryMaxDays - 1)).Format("2006-01-02")
-			if raw < earliest || raw > today {
-				s.sendJSON(w, r, http.StatusBadRequest,
-					map[string]string{"error": "day 需在最近 " + strconv.Itoa(domainQueryMaxDays) + " 天内"})
-				return
-			}
+		if raw > today {
+			s.sendJSON(w, r, http.StatusBadRequest, map[string]string{"error": "day 不能晚于今天"})
+			return
 		}
 		from, to = raw, raw
 	} else {
-		n, valid := clampQueryInt(r, "days", 1, 1, domainQueryMaxDays)
+		// YYYY-MM-DD 最早可表达 0000-01-01；防止超大天数使 AddDate 溢出。
+		end, _ := time.Parse(time.DateOnly, today)
+		maxDays := int((end.Unix()-time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC).Unix())/86400) + 1
+		n, valid := clampQueryInt(r, "days", 1, 1, maxDays)
 		if !valid {
 			s.sendJSON(w, r, http.StatusBadRequest,
-				map[string]string{"error": "days 需在 1–180"})
+				map[string]string{"error": "days 必须为正整数且起始日期不能早于 0000-01-01"})
 			return
 		}
 		days = n
-		if n > 1 {
-			if t, perr := time.ParseInLocation("2006-01-02", today, loc); perr == nil {
-				from = t.AddDate(0, 0, -(n - 1)).Format("2006-01-02")
-			}
-		}
+		from = end.AddDate(0, 0, 1-n).Format(time.DateOnly)
 	}
 
 	scope := "node:" + strconv.FormatInt(id, 10)
-	rows, total, classified, err := traffic.DomainReport(r.Context(), s.db.DB, from, to, scope, limit)
+	// 长区间聚合独立读取 WAL 快照，不占用采集器的唯一连接。
+	reader := s.db.DB
+	if days > 1 && s.db.Path() != "" && s.db.Path() != ":memory:" {
+		reader = s.db.MaintenanceDB()
+		defer reader.Close()
+	}
+	rows, total, classified, err := traffic.DomainReport(r.Context(), reader, from, to, scope, limit)
 	if err != nil {
 		s.failInternal(w, r, codeSummaryFailed, err)
 		return

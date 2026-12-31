@@ -73,23 +73,32 @@ type Rate struct {
 // QDaily 查询每日流量；scope 为空时聚合全部 node:* scope。
 // 结果按日期升序（旧实现 DESC LIMIT 后反转）。
 func QDaily(db *sql.DB, days int, scope string) ([]DailyRow, error) {
-	var rows *sql.Rows
-	var err error
+	return QDailyBefore(db, days, scope, "")
+}
+
+// QDailyBefore uses an exclusive cursor; keep ascending response order for older clients.
+func QDailyBefore(db *sql.DB, days int, scope, before string) ([]DailyRow, error) {
 	query := "SELECT day,rx,tx,rx_pkts,tx_pkts FROM daily"
 	args := []any{}
 	if scope != "" {
 		query += " WHERE scope=?"
 		args = append(args, scope)
 	} else {
-		query = "SELECT day,SUM(rx),SUM(tx),SUM(rx_pkts),SUM(tx_pkts) FROM daily WHERE scope LIKE 'node:%' GROUP BY day"
+		query = "SELECT day,SUM(rx),SUM(tx),SUM(rx_pkts),SUM(tx_pkts) FROM daily WHERE scope LIKE 'node:%'"
+	}
+	if before != "" {
+		query += " AND day<?"
+		args = append(args, before)
+	}
+	if scope == "" {
+		query += " GROUP BY day"
 	}
 	query += " ORDER BY day DESC"
 	if days > 0 {
 		query += " LIMIT ?"
 		args = append(args, days)
 	}
-	rows, err = db.Query(query, args...)
-	return scanDaily(rows, err)
+	return scanDaily(db.Query(query, args...))
 }
 
 // QDailyThrough 按日期升序返回截至 day（含）最近 days 天的全部节点合计。

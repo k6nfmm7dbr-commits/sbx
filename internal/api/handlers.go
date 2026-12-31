@@ -229,6 +229,14 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, route string)
 			}
 			days = n
 		}
+		before, limit, err := historyBounds(r.URL.RawQuery)
+		if err != nil || (limit != 0 && daysRaw != "") {
+			s.sendJSON(w, r, http.StatusBadRequest, map[string]string{"error": "before 需为 YYYY-MM-DD，limit 需在 1–366 且不能与 days 同用"})
+			return
+		}
+		if limit != 0 {
+			days = limit
+		}
 		if days < 0 {
 			s.sendJSON(w, r, http.StatusBadRequest, map[string]string{"error": "days must be non-negative"})
 			return
@@ -242,8 +250,8 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, route string)
 			return
 		}
 		s.serveCachedJSON(w, r, codeDailyFailed,
-			s.cacheKey("daily", strconv.Itoa(days), scope), func() (any, error) {
-				rows, err := traffic.QDaily(s.db.DB, days, scope)
+			s.cacheKey("daily", strconv.Itoa(days), scope, before), func() (any, error) {
+				rows, err := traffic.QDailyBefore(s.db.DB, days, scope, before)
 				if err != nil {
 					return nil, err
 				}
@@ -395,12 +403,11 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	// 流式导出：逐行从数据库读、逐行写响应，不在内存里攒整份 CSV。
 	// daily 表无清理策略、随运行年限增长（50 节点 × 3 年 ≈ 5.5 万行），
 	// 旧实现「全表读进 []exportRow + strings.Builder 拼完再写」在大库上有
-	// 数 MB 到数十 MB 的瞬时内存尖峰；流式后驻留内存与单行等价。
+	// 数 MB 到数十 MB 的瞬时内存尖峰；流式后只需缓存一批。
 	//
 	// 分批查询：库连接池只有 1 条连接（见 database.SetMaxOpenConns 的注释），
 	// 一条不关的 rows 会把它占满，慢客户端下载期间采集入账、策略 reconcile
-	// 全部排队。按 LIMIT/OFFSET 分批，每批读完立即 Close 归还连接——daily
-	// 主键是 (day, scope)，ORDER BY + OFFSET 分页是稳定的。
+	// 全部排队。按主键游标分批，避免 OFFSET 重扫；每批读完归还连接再写网络。
 
 	w.Header().Set("Content-Disposition", "attachment; filename=sbx-traffic.csv")
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
@@ -426,10 +433,13 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	const batchSize = 1000
+	var lastDay, lastScope string
+	batch := make([]exportRow, 0, batchSize)
 	exportBatch := func(offset int) (int, bool) {
+		batch = batch[:0]
 		rows, err := s.db.QueryContext(r.Context(),
-			"SELECT day,scope,rx,tx,rx_pkts,tx_pkts FROM daily ORDER BY day,scope LIMIT ? OFFSET ?",
-			batchSize, offset)
+			"SELECT day,scope,rx,tx,rx_pkts,tx_pkts FROM daily WHERE (day,scope)>(?,?) ORDER BY day,scope LIMIT ?",
+			lastDay, lastScope, batchSize)
 		if err != nil {
 			slog.Warn("CSV 导出查询中断", "error_code", codeExportFailed, "offset", offset, "err", err)
 			return 0, false
@@ -444,6 +454,18 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 				slog.Warn("CSV 导出扫描中断", "error_code", codeExportFailed, "err", err)
 				return 0, false
 			}
+			batch = append(batch, e)
+			n++
+		}
+		if err := rows.Err(); err != nil {
+			// QueryContext 会在请求断开时取消；客户端断开导致的取消无需再记成服务错误。
+			if r.Context().Err() == nil {
+				slog.Warn("CSV 导出查询中断", "error_code", codeExportFailed, "err", err)
+			}
+			return 0, false
+		}
+		for _, e := range batch {
+			lastDay, lastScope = e.day, e.scope
 			line = line[:0]
 			line = appendCSVField(line, e.day)
 			line = append(line, ',')
@@ -460,14 +482,6 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 			if !writeLine(line) {
 				return 0, false
 			}
-			n++
-		}
-		if err := rows.Err(); err != nil {
-			// QueryContext 会在请求断开时取消；客户端断开导致的取消无需再记成服务错误。
-			if r.Context().Err() == nil {
-				slog.Warn("CSV 导出查询中断", "error_code", codeExportFailed, "err", err)
-			}
-			return 0, false
 		}
 		return n, true
 	}

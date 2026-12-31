@@ -108,6 +108,11 @@
     <div class="panel glass">
       <div class="panel-head"><select id="daily-source" aria-label="流量来源"><option value="">节点汇总</option><option value="all">转发汇总</option></select><span class="hint">全部历史</span></div>
       <div id="daily-table"></div>
+      <div class="panel-head">
+        <button type="button" id="daily-newer" disabled>上一页</button>
+        <span id="daily-page" class="hint" aria-live="polite"></span>
+        <button type="button" id="daily-older" disabled>下一页</button>
+      </div>
     </div>
   </section>
 
@@ -449,9 +454,10 @@
     <div class="forward-grid">
       <label>协议<select id="forward-protocol"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="tcp+udp">TCP + UDP</option></select></label>
       <label>监听端口<input id="forward-listen-port" required type="number" inputmode="numeric" min="1" max="65535" placeholder="1–65535"></label>
-      <label>目标地址<input type="text" id="forward-target-host" required autocapitalize="off" spellcheck="false" placeholder="IPv4 或 IPv6"></label>
+      <label>目标地址<input type="text" id="forward-target-host" required autocapitalize="off" spellcheck="false" placeholder="域名、IPv4 或 IPv6"></label>
       <label>目标端口<input id="forward-target-port" required type="number" inputmode="numeric" min="1" max="65535" placeholder="1–65535"></label>
     </div>
+    <label id="forward-family-row" hidden>域名解析地址族<select id="forward-family"><option value="0.0.0.0">IPv4</option><option value="::">IPv6</option></select></label>
     <details><summary>访问控制</summary>
       <div class="forward-grid">
         <label>来源 IP<select id="forward-mode"><option value="all">不限制</option><option value="allowlist">仅允许名单</option><option value="denylist">禁止名单</option></select></label>

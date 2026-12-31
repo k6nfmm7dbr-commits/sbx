@@ -16,6 +16,32 @@ func mustExec(t *testing.T, srv *Server, query string, args ...any) {
 	}
 }
 
+func TestHistoryAcrossYears(t *testing.T) {
+	ts, _, _, _, srv := newNodeCRUDTestServer(t)
+	for _, day := range []string{"2019-12-30", "2019-12-31", "2020-01-01", "2020-02-29"} {
+		mustExec(t, srv, "INSERT INTO daily(day,scope,rx) VALUES(?,'node:1',9)", day)
+	}
+	mustExec(t, srv, "INSERT INTO domain_daily(day,scope,domain,rx) VALUES('2019-12-31','node:1','old.example',5)")
+	for _, q := range []string{"day=2019-12-31", "days=10000"} {
+		code, b := doJSON(t, ts, "GET", "/api/node-domains?id=1&"+q, "")
+		if code != 200 || num(t, b["classified"]) != 5 {
+			t.Fatal(code, b)
+		}
+	}
+	for _, scope := range []string{"", "&scope=node:1"} {
+		code, b := doJSON(t, ts, "GET", "/api/daily?limit=1&before=2020-01-01"+scope, "")
+		days, _ := b["days"].([]any)
+		if code != 200 || len(days) != 1 || days[0].(map[string]any)["day"] != "2019-12-31" {
+			t.Fatal(code, b)
+		}
+	}
+	for _, q := range []string{"limit=367", "limit=0", "before=2019-02-29"} {
+		if code, _ := doJSON(t, ts, "GET", "/api/daily?"+q, ""); code != 400 {
+			t.Fatal(code, q)
+		}
+	}
+}
+
 func TestNodeDomainsEndpoint(t *testing.T) {
 	ts, _, _, _, srv := newNodeCRUDTestServer(t)
 	today := traffic.TodayAt(srv.cfg.TZ, time.Now())
@@ -93,8 +119,7 @@ func TestNodeDomainsEndpointValidatesParams(t *testing.T) {
 		"/api/node-domains?id=-1",
 		"/api/node-domains?id=abc",
 		"/api/node-domains?id=1&days=0",
-		// 上限与域名保留期对齐（180 天）；31 天曾经是非法值，现在合法，别写回去
-		"/api/node-domains?id=1&days=181",
+		"/api/node-domains?id=1&days=999999999",
 		"/api/node-domains?id=1&limit=0",
 		"/api/node-domains?id=1&limit=9999",
 		// day 必须是规范日期

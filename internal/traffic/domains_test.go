@@ -178,44 +178,23 @@ func TestNormalizeHostTruncates(t *testing.T) {
 	}
 }
 
-// 域名条目数必须有上限：异常流量（扫描、随机子域）能让域名数无限膨胀。
-func TestDomainTrackerCapsDistinctDomains(t *testing.T) {
+func TestDomainTrackerRetainsAllNames(t *testing.T) {
 	tr := newDomainTracker()
 	const day = "2026-10-15"
 	tr.observe(nil, day) // 建立基线
 	var conns []clash.Connection
-	for i := 0; i < maxDomainsPerScope+50; i++ {
+	for i := 0; i < 5050; i++ {
 		conns = append(conns, mkConn("c"+itoa(i), "sbx-n2", "d"+itoa(i)+".com", 1, 1))
 	}
 	out := tr.observe(conns, day)
 
-	var other int
-	distinct := map[string]bool{}
-	for _, d := range out {
-		if d.domain == otherDomain {
-			other++
-			continue
-		}
-		distinct[d.domain] = true
+	if len(out) != 5050 {
+		t.Fatalf("distinct domains merged: %d", len(out))
 	}
-	if len(distinct) > maxDomainsPerScope {
-		t.Errorf("独立域名数应被限制在 %d 以内，实得 %d", maxDomainsPerScope, len(distinct))
-	}
-	if other == 0 {
-		t.Error("超出的域名应归入占位项")
-	}
-}
-
-// 跨天要重置域名计数，否则第二天的额度会被前一天占用。
-func TestDomainTrackerResetsAcrossDays(t *testing.T) {
-	tr := newDomainTracker()
-	tr.observe([]clash.Connection{mkConn("c1", "sbx-n2", "a.com", 1, 1)}, "2026-10-15")
-	if _, ok := tr.known["node:2"]["a.com"]; !ok {
-		t.Fatal("第一天应记录域名")
-	}
-	tr.observe([]clash.Connection{mkConn("c2", "sbx-n2", "b.com", 1, 1)}, "2026-10-16")
-	if _, ok := tr.known["node:2"]["a.com"]; ok {
-		t.Error("跨天后应重置域名集合")
+	conns[0].Upload += 4
+	next := tr.observe(conns, "2026-10-16")
+	if len(next) != 1 || next[0].rx+next[0].tx != 4 {
+		t.Fatalf("cross-day delta: %d rows", len(next))
 	}
 }
 

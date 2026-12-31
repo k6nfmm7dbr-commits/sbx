@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"sync"
 	"time"
 )
@@ -38,6 +39,13 @@ type Meter struct {
 	mu    sync.Mutex
 	last  time.Time
 	rates map[int64]meterRate
+	raw   map[int64]Usage
+	stats map[int64]Stats
+	day   string
+	// The store mutex protects the applied rules snapshot and pending sweep.
+	enabled           map[int64]bool
+	previouslyEnabled map[int64]bool
+	pending           bool
 }
 
 func NewMeter(db *sql.DB, loc *time.Location) (*Meter, error) {
@@ -75,46 +83,71 @@ func (m *Meter) Sample(ctx context.Context, counters map[int64]Usage) error {
 	date := local.Format(time.DateOnly)
 	elapsed := now.Sub(m.last).Seconds()
 	rates := make(map[int64]meterRate, len(counters))
-	tx, err := m.db.BeginTx(ctx, nil)
-	if err != nil {
+	if err := m.load(ctx, local); err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	// 日历史永久保留，不做固定天数清理。
+	type change struct{ raw, delta Usage }
+	changes := map[int64]change{}
 	for id, c := range counters {
 		if id <= 0 || c.Up < 0 || c.Down < 0 {
 			return ErrInvalid
 		}
-		var old Usage
-		err = tx.QueryRowContext(ctx, `SELECT raw_up,raw_down FROM sbx_forward_meter WHERE rule_id=?`, id).Scan(&old.Up, &old.Down)
-		if err != nil && err != sql.ErrNoRows {
-			return err
-		}
-		up, down := meterDelta(c.Up, old.Up), meterDelta(c.Down, old.Down)
-		var r meterRate
+		old, exists := m.raw[id]
+		delta := Usage{meterDelta(c.Up, old.Up), meterDelta(c.Down, old.Down)}
+		var rate meterRate
 		if _, ok := m.rates[id]; ok && elapsed > 0 {
-			r = meterRate{float64(up) / elapsed, float64(down) / elapsed}
+			rate = meterRate{float64(delta.Up) / elapsed, float64(delta.Down) / elapsed}
 		}
-		rates[id] = r
-		if err == nil && c == old {
-			continue
+		rates[id] = rate
+		if !exists || old != c {
+			changes[id] = change{c, delta}
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO sbx_forward_meter(rule_id,raw_up,raw_down,total_up,total_down) VALUES(?,?,?,?,?)
- ON CONFLICT(rule_id) DO UPDATE SET raw_up=excluded.raw_up,raw_down=excluded.raw_down,
- total_up=total_up+excluded.total_up,total_down=total_down+excluded.total_down`, id, c.Up, c.Down, up, down)
+	}
+	if len(changes) > 0 {
+		tx, err := m.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
-		if up != 0 || down != 0 {
-			_, err = tx.ExecContext(ctx, `INSERT INTO sbx_forward_daily(day,rule_id,up,down) VALUES(?,?,?,?)
- ON CONFLICT(day,rule_id) DO UPDATE SET up=up+excluded.up,down=down+excluded.down`, date, id, up, down)
+		defer tx.Rollback()
+		// 日历史永久保留，不做固定天数清理。
+		for id, v := range changes {
+			c, up, down := v.raw, v.delta.Up, v.delta.Down
+			_, err = tx.ExecContext(ctx, `INSERT INTO sbx_forward_meter(rule_id,raw_up,raw_down,total_up,total_down) VALUES(?,?,?,?,?)
+ ON CONFLICT(rule_id) DO UPDATE SET raw_up=excluded.raw_up,raw_down=excluded.raw_down,
+ total_up=total_up+excluded.total_up,total_down=total_down+excluded.total_down`, id, c.Up, c.Down, up, down)
 			if err != nil {
 				return err
 			}
+			if up != 0 || down != 0 {
+				_, err = tx.ExecContext(ctx, `INSERT INTO sbx_forward_daily(day,rule_id,up,down) VALUES(?,?,?,?)
+ ON CONFLICT(day,rule_id) DO UPDATE SET up=up+excluded.up,down=down+excluded.down`, date, id, up, down)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		for id, v := range changes {
+			m.raw[id] = v.raw
+			st := m.stats[id]
+			st.Total.Up += v.delta.Up
+			st.Total.Down += v.delta.Down
+			st.Today.Up += v.delta.Up
+			st.Today.Down += v.delta.Down
+			m.stats[id] = st
 		}
 	}
-	if err = tx.Commit(); err != nil {
-		return err
+	for id := range m.rates {
+		st := m.stats[id]
+		st.RateUp, st.RateDown = 0, 0
+		m.stats[id] = st
+	}
+	for id, r := range rates {
+		st := m.stats[id]
+		st.RateUp, st.RateDown = r.up, r.down
+		m.stats[id] = st
 	}
 	m.last, m.rates = now, rates
 	return nil
@@ -123,25 +156,36 @@ func (m *Meter) Sample(ctx context.Context, counters map[int64]Usage) error {
 func (m *Meter) Stats(ctx context.Context) (map[int64]Stats, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now := m.now().In(m.loc)
+	if err := m.load(ctx, m.now().In(m.loc)); err != nil {
+		return nil, err
+	}
+	return maps.Clone(m.stats), nil
+}
+
+// Meter is the sole writer. Publish cache changes only after commit.
+func (m *Meter) load(ctx context.Context, now time.Time) error {
 	today := now.Format(time.DateOnly)
 	yesterday := now.AddDate(0, 0, -1).Format(time.DateOnly)
-	start := yesterday
-	rows, err := m.db.QueryContext(ctx, `SELECT m.rule_id,m.total_up,m.total_down,
+	if today == m.day {
+		return nil
+	}
+	raw := map[int64]Usage{}
+	rows, err := m.db.QueryContext(ctx, `SELECT m.rule_id,m.raw_up,m.raw_down,m.total_up,m.total_down,
  coalesce(d.day,''),coalesce(d.up,0),coalesce(d.down,0)
- FROM sbx_forward_meter m LEFT JOIN sbx_forward_daily d ON d.rule_id=m.rule_id AND d.day BETWEEN ? AND ?`, start, today)
+ FROM sbx_forward_meter m LEFT JOIN sbx_forward_daily d ON d.rule_id=m.rule_id AND d.day BETWEEN ? AND ?`, yesterday, today)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
 	out := make(map[int64]Stats)
 	for rows.Next() {
 		var id int64
 		var day string
-		var total, u Usage
-		if err = rows.Scan(&id, &total.Up, &total.Down, &day, &u.Up, &u.Down); err != nil {
-			return nil, err
+		var total, u, c Usage
+		if err = rows.Scan(&id, &c.Up, &c.Down, &total.Up, &total.Down, &day, &u.Up, &u.Down); err != nil {
+			return err
 		}
+		raw[id] = c
 		s := out[id]
 		s.Total = total
 		if day == today {
@@ -153,16 +197,40 @@ func (m *Meter) Stats(ctx context.Context) (map[int64]Stats, error) {
 		s.RateUp, s.RateDown = r.up, r.down
 		out[id] = s
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	m.raw, m.stats, m.day = raw, out, today
+	return nil
 }
 
 // History returns nonempty days newest first, including deleted rules.
 func (m *Meter) History(ctx context.Context, id int64) ([]Day, error) {
-	if id < 0 {
+	return m.HistoryPage(ctx, id, "", 0)
+}
+func (m *Meter) HistoryPage(ctx context.Context, id int64, before string, limit int) ([]Day, error) {
+	if id < 0 || limit < 0 || limit > 366 {
 		return nil, ErrInvalid
 	}
-	rows, err := m.db.QueryContext(ctx, `SELECT day,sum(up),sum(down) FROM sbx_forward_daily
- WHERE (?=0 OR rule_id=?) GROUP BY day ORDER BY day DESC`, id, id)
+	query := `SELECT day,sum(up),sum(down) FROM sbx_forward_daily WHERE 1=1`
+	var args []any
+	if id > 0 {
+		query += " AND rule_id=?"
+		args = append(args, id)
+	}
+	if before != "" {
+		if _, err := time.Parse(time.DateOnly, before); err != nil {
+			return nil, ErrInvalid
+		}
+		query += " AND day<?"
+		args = append(args, before)
+	}
+	query += " GROUP BY day ORDER BY day DESC"
+	if limit > 0 {
+		query += " LIMIT ?"
+		args = append(args, limit)
+	}
+	rows, err := m.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -176,31 +244,4 @@ func (m *Meter) History(ctx context.Context, id int64) ([]Day, error) {
 		out = append(out, d)
 	}
 	return out, rows.Err()
-}
-
-// Reset clears one rule's history but keeps its last sampled kernel baseline.
-func (m *Meter) Reset(ctx context.Context, id int64) error {
-	if id <= 0 {
-		return ErrInvalid
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	tx, err := m.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `UPDATE sbx_forward_meter SET total_up=0,total_down=0 WHERE rule_id=?`, id); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM sbx_forward_daily WHERE rule_id=?`, id); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	if _, ok := m.rates[id]; ok {
-		m.rates[id] = meterRate{}
-	}
-	return nil
 }

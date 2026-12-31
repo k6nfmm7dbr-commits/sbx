@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -12,55 +11,149 @@ import (
 )
 
 func (s *Store) ConfigureMeter(loc *time.Location) error {
-	var err error
-	if loc == nil {
-		loc = time.Local
+	m, err := NewMeter(s.db, loc)
+	if err != nil {
+		return err
 	}
-	s.meter, err = NewMeter(s.db, loc)
-	return err
+	s.meter = m
+	if a, ok := s.apply.(*trackedApply); ok {
+		a.meter = m
+	} else if s.apply != nil {
+		s.apply = &trackedApply{applier: s.apply, meter: m}
+	}
+	return nil
 }
 func (s *Store) Summary() map[int64]Stats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.samplingOK {
+	if !s.samplingOK || s.meter == nil {
 		return nil
 	}
-	return maps.Clone(s.lastStats)
+	// Also refresh the day boundary when no rule is running.
+	stats, err := s.meter.Stats(context.Background())
+	if err != nil {
+		return nil
+	}
+	return stats
 }
 func (s *Store) History(ctx context.Context, id int64) ([]Day, error) {
+	return s.HistoryPage(ctx, id, "", 0)
+}
+func (s *Store) HistoryPage(ctx context.Context, id int64, before string, limit int) ([]Day, error) {
 	if s.meter == nil {
 		return nil, ErrInvalid
 	}
-	return s.meter.History(ctx, id)
+	return s.meter.HistoryPage(ctx, id, before, limit)
 }
-func (s *Store) Reset(ctx context.Context, id int64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.meter == nil {
-		return ErrInvalid
-	}
-	rs, e := s.List(ctx)
-	if e != nil {
-		return e
-	}
-	found := false
-	for _, r := range rs {
-		if r.ID == id {
-			found = true
+
+func (m *Meter) clearStopped() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id := range m.rates {
+		if !m.enabled[id] {
+			delete(m.rates, id)
+			st := m.stats[id]
+			st.RateUp, st.RateDown = 0, 0
+			m.stats[id] = st
 		}
 	}
-	if !found {
-		return ErrNotFound
+}
+
+// Never synthesize a zero for an absent direction: that would reset its
+// baseline. Ignore noncanonical names and objects outside our own table.
+func counterPairs(raw []byte) (map[int64]Usage, error) {
+	var doc struct {
+		Nftables []struct {
+			Counter *struct {
+				Family, Table, Name string
+				Bytes               *int64
+			}
+		}
 	}
-	if err := s.capture(ctx); err != nil {
-		return err
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, err
 	}
-	if e = s.meter.Reset(ctx, id); e != nil {
-		return e
+	values := map[int64]Usage{}
+	flags := map[int64]int{}
+	for _, obj := range doc.Nftables {
+		c := obj.Counter
+		if c == nil || c.Family != "inet" || c.Table != "sbx_meter" {
+			continue
+		}
+		digits, up := strings.CutPrefix(c.Name, "up")
+		if !up {
+			var ok bool
+			digits, ok = strings.CutPrefix(c.Name, "down")
+			if !ok {
+				continue
+			}
+		}
+		id, err := strconv.ParseInt(digits, 10, 64)
+		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != digits {
+			continue
+		}
+		bit := 2
+		if up {
+			bit = 1
+		}
+		if c.Bytes == nil || *c.Bytes < 0 || flags[id]&bit != 0 {
+			return nil, ErrInvalid
+		}
+		v := values[id]
+		if up {
+			v.Up = *c.Bytes
+		} else {
+			v.Down = *c.Bytes
+		}
+		values[id] = v
+		flags[id] |= bit
 	}
-	s.lastStats, e = s.meter.Stats(ctx)
-	s.samplingOK = e == nil
-	return e
+	for id, flag := range flags {
+		if flag != 3 {
+			delete(values, id)
+		}
+	}
+	return values, nil
+}
+
+// Only sweep after an accepted nft batch, outside the config transaction.
+// Disabled IDs still own their counters. For deleted IDs require a complete
+// pair plus a persisted baseline or a previously applied rule.
+func (s *Store) retired(ctx context.Context, values map[int64]Usage) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM sbx_forward`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	live := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err = rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		live[id] = true
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	m := s.meter
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.load(ctx, m.now().In(m.loc)); err != nil {
+		return nil, err
+	}
+	var ids []int64
+	for id := range values {
+		if live[id] || m.enabled[id] {
+			continue
+		}
+		if _, ok := m.raw[id]; ok || m.previouslyEnabled[id] {
+			ids = append(ids, id)
+		} else {
+			delete(values, id)
+		}
+	}
+	return ids, nil
 }
 func (s *Store) capture(ctx context.Context) error {
 	c, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -69,66 +162,54 @@ func (s *Store) capture(ctx context.Context) error {
 	if e != nil {
 		return e
 	}
-	var doc struct {
-		Nftables []struct {
-			Counter *struct {
-				Name  string
-				Bytes int64
+	values, e := counterPairs(raw)
+	if e != nil {
+		return e
+	}
+	m := s.meter
+	for id := range m.enabled {
+		if _, ok := values[id]; !ok {
+			return fmt.Errorf("missing forwarding counters: %d", id)
+		}
+	}
+	var ids []int64
+	if m.pending {
+		ids, e = s.retired(ctx, values)
+		if e != nil {
+			return e
+		}
+	} else {
+		for id := range values {
+			if !m.enabled[id] {
+				delete(values, id)
 			}
 		}
 	}
-	if e = json.Unmarshal(raw, &doc); e != nil {
+	if e = m.Sample(ctx, values); e != nil {
 		return e
 	}
-	values := map[int64]Usage{}
-	flags := map[int64]int{}
-	for _, obj := range doc.Nftables {
-		if obj.Counter == nil {
-			continue
-		}
-		name := obj.Counter.Name
-		digits := strings.TrimPrefix(strings.TrimPrefix(name, "down"), "up")
-		id, err := strconv.ParseInt(digits, 10, 64)
-		if err != nil || id <= 0 {
-			continue
-		}
-		v := values[id]
-		switch name {
-		case "up" + digits:
-			v.Up = obj.Counter.Bytes
-			flags[id] |= 1
-		case "down" + digits:
-			v.Down = obj.Counter.Bytes
-			flags[id] |= 2
-		default:
-			continue
-		}
-		values[id] = v
-	}
-	rs, e := s.List(ctx)
-	if e != nil {
-		return e
-	}
-	for _, r := range rs {
-		if r.Enabled && flags[r.ID] != 3 {
-			return fmt.Errorf("missing forwarding counters: %d", r.ID)
-		}
-	}
-	if e = s.meter.Sample(ctx, values); e != nil {
-		return e
-	}
-	stats, e := s.meter.Stats(ctx)
-	if e != nil {
-		return e
-	}
-	s.lastStats = stats
+	m.clearStopped()
 	s.samplingOK = true
+	if len(ids) > 0 {
+		var script strings.Builder
+		for _, id := range ids {
+			fmt.Fprintf(&script, "delete counter inet sbx_meter up%d\ndelete counter inet sbx_meter down%d\n", id, id)
+		}
+		cmd := exec.CommandContext(c, "nft", "-f", "-")
+		cmd.Stdin = strings.NewReader(script.String())
+		// Failure leaves all counters intact and must not invalidate the sample.
+		if cmd.Run() != nil {
+			return nil
+		}
+	}
+	clear(m.previouslyEnabled)
+	m.pending = false
 	return nil
 }
 func (s *Store) tick(ctx context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.active {
+	if s.meter == nil || (!s.active && !s.meter.pending) {
 		return
 	}
 	err := s.capture(ctx)

@@ -44,7 +44,8 @@ func readOnline(ctx context.Context, rules []Rule, path string) (map[int64][]Onl
 		if !r.Enabled {
 			continue
 		}
-		if err := Validate(r); err != nil {
+		r, err := numeric(r)
+		if err != nil {
 			return nil, err
 		}
 		listen := netip.MustParseAddr(r.ListenIP).Unmap()

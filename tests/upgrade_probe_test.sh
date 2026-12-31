@@ -120,3 +120,28 @@ unset -f chmod
   if (repair_install) >/dev/null 2>&1; then exit 1; fi
 )
 echo 'PASS: failed unit writes preserve the old file; repair requires a pending install'
+
+# Reject arbitrary redirect destinations. Only accept the official tag URL.
+(
+  unset SBX_RELEASE_TAG
+  curl() { case ${!#} in https://api.github.com/*) return 22 ;; *) printf '%s' "$mock_redirect" ;; esac; }
+  mock_redirect="https://github.com/$RELEASE_REPO/releases/tag/v$APP_VERSION"
+  [[ $(resolve_release_tag) == "v$APP_VERSION" ]]
+  mock_redirect="https://example.invalid/releases/tag/v$APP_VERSION"
+  reject resolve_release_tag
+  mock_redirect="https://github.com/$RELEASE_REPO/releases/tag/v0.0.1"
+  reject resolve_release_tag
+)
+
+# A menu already waiting for input must hand off before running an old command.
+(
+  mkdir -p "$APP_DIR"
+  cp "$tmp/library" "$SELF_PATH"
+  upgrade_owned() { :; }
+  banner() { :; }; core_node() { echo 0; }; sb_running() { :; }; panel_running() { :; }; panel_url() { :; }
+  do_update() { touch "$tmp/stale"; }
+  read() { printf 'APP_VERSION="9.9.9"\ntouch "%s/reloaded"\n' "$tmp" > "$SELF_PATH"; c=2; }
+  main_menu >/dev/null
+)
+[[ -f $tmp/reloaded && ! -f $tmp/stale ]]
+echo 'PASS: stale menu handed off to installed script'

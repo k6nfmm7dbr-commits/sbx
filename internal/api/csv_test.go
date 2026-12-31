@@ -62,3 +62,15 @@ func TestExportCSVNeutralizesFormulaInjection(t *testing.T) {
 		}
 	}
 }
+
+func TestCSVCompositeCursor(t *testing.T) {
+	ts, db, _ := newTestServer(t, "", &fakeSource{hasConns: true}, "")
+	if _, err := db.Exec(`WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<1001)
+ INSERT INTO daily(day,scope) SELECT '2019-12-31',printf('node:%04d',i) FROM ids`); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(body(t, doReq(t, ts, http.MethodGet, "/api/export", nil))), "\n")
+	if len(lines) != 1002 || !strings.Contains(lines[1001], "node:1001,") {
+		t.Fatal(len(lines))
+	}
+}

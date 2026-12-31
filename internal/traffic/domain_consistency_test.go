@@ -78,37 +78,48 @@ ON CONFLICT(day,scope,domain) DO UPDATE SET rx=excluded.rx`, day, scope, domain)
 	}
 }
 
-func TestRetentionDeletesOneBoundedBatchOutsideCollectLock(t *testing.T) {
-	env := newEnv(t, 2)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	lock, err := acquireCollectFileLock(ctx, env.cfg.DB)
+func TestOldHistorySurvivesTickAndReopen(t *testing.T) {
+	e := newEnv(t, 2)
+	for _, q := range []string{
+		`INSERT INTO samples(ts,scope,rx,duration_ms) VALUES(123,'node:1',42,2000)`,
+		`INSERT INTO domain_daily(day,scope,domain,rx) VALUES('2010-12-31','node:1','old.example',42)`,
+		`INSERT INTO daily(day,scope,rx) VALUES('2010-12-31','node:1',42)`,
+	} {
+		if _, err := e.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.push(map[string][2]int64{"sbx_n1_i": {100, 1}, "sbx_n1_o": {200, 2}})
+	e.tickOK()
+	if err := e.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := database.Open(e.cfg.DB)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lock.Close()
-	if _, err := env.db.ExecContext(ctx, `WITH RECURSIVE ids(i) AS
-    (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < ?)
-INSERT INTO domain_daily(day,scope,domain) SELECT '2020-01-01','node:1',printf('%04d',i) FROM ids`, domainPurgeBatchSize+1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.db.ExecContext(ctx, `INSERT INTO domain_daily(day,scope,domain) VALUES('2020-01-02','node:1','boundary.example')`); err != nil {
-		t.Fatal(err)
-	}
-	maintenance := env.db.MaintenanceDB()
-	defer maintenance.Close()
-	for i, wantMore := range []bool{true, false} {
-		more, err := purgeDomainsBatch(ctx, maintenance, "2020-01-02")
-		if err != nil || more != wantMore {
-			t.Fatalf("retention batch %d: more=%v err=%v", i, more, err)
-		}
-		var old int
-		if err := env.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM domain_daily WHERE day='2020-01-01'`).Scan(&old); err != nil || old != 1-i {
-			t.Fatalf("retention batch %d: old=%d err=%v", i, old, err)
+	defer db.Close()
+	for _, q := range []string{"samples WHERE ts=123", "domain_daily WHERE day='2010-12-31'", "daily WHERE day='2010-12-31'"} {
+		var rx int
+		if err := db.QueryRow("SELECT rx FROM " + q).Scan(&rx); err != nil || rx != 42 {
+			t.Fatalf("%s: %d %v", q, rx, err)
 		}
 	}
-	var kept int
-	if err := env.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM domain_daily`).Scan(&kept); err != nil || kept != 1 {
-		t.Fatalf("boundary row was deleted: %d %v", kept, err)
+}
+
+func TestKeepConcurrentSample(t *testing.T) {
+	e := newEnv(t, 2)
+	e.push(map[string][2]int64{"sbx_n1_i": {100, 10}, "sbx_n1_o": {50, 5}})
+	e.tickOK()
+	e.advance(2000)
+	ts := e.now().Unix()
+	if _, err := e.db.Exec(`INSERT INTO samples(ts,scope,rx,duration_ms) VALUES(?,'node:1',42,500)`, ts); err != nil {
+		t.Fatal(err)
+	}
+	e.push(map[string][2]int64{"sbx_n1_i": {150, 15}, "sbx_n1_o": {75, 8}})
+	e.tickOK()
+	var count int
+	if err := e.db.QueryRow("SELECT COUNT(*) FROM samples WHERE ts>=? AND scope='node:1'", ts).Scan(&count); err != nil || count != 2 {
+		t.Fatal(count, err)
 	}
 }

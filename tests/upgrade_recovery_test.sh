@@ -55,7 +55,7 @@ DRIVER
 if [[ $(readlink -f "$(command -v timeout)") == */busybox ]]; then
   cat > "$T/mock/timeout" <<'MOCK'
 #!/usr/bin/env bash
-[[ $1 == -k && $2 == 5 && ( $3 == 45 || $3 == 120 ) ]] || exit 92
+[[ $1 == -k && $2 == 5 && ( $3 == 45 || $3 == 180 || $3 == 120 ) ]] || exit 92
 shift 3
 exec "$@"
 MOCK
@@ -102,6 +102,7 @@ cat > "$T/new-core" <<'MOCK'
 set -eu
 case "$*" in
   'node ports') : ;;
+  db-check) : ;;
   config-migrate)
     printf 'migration\n' >> "$T/events"
     printf 'new\n' > "$SBX_CONF"

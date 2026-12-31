@@ -54,25 +54,19 @@ func TestMeterLifecycle(t *testing.T) {
 	sample(map[int64]Usage{1: {2, 31}})
 	history(0, Day{"2027-01-01", 6, 11}, Day{"2026-12-31", 12, 23})
 	history(1, Day{"2027-01-01", 6, 11}, Day{"2026-12-31", 10, 20})
-	if err := m.Reset(ctx, 0); err == nil {
-		t.Fatal("aggregate reset allowed")
+	for _, id := range []int64{0, 1} {
+		days, e := m.HistoryPage(ctx, id, "2027-01-01", 1)
+		if e != nil || len(days) != 1 || days[0].Day != "2026-12-31" {
+			t.Fatal(days, e)
+		}
 	}
-	if err := m.Reset(ctx, 1); err != nil {
-		t.Fatal(err)
-	}
-	check(Stats{})
-	history(1)
-	history(0, Day{"2026-12-31", 2, 3})
-	m = open()
-	sample(map[int64]Usage{1: {4, 35}})
-	history(1, Day{"2027-01-01", 2, 4})
 	now = now.AddDate(0, 0, 179)
 	sample(nil)
-	history(0, Day{"2027-01-01", 2, 4}, Day{"2026-12-31", 2, 3})
+	history(0, Day{"2027-01-01", 6, 11}, Day{"2026-12-31", 12, 23})
 	now = now.AddDate(0, 0, 1)
 	sample(nil)
-	history(0, Day{"2027-01-01", 2, 4}, Day{"2026-12-31", 2, 3})
-	check(Stats{Total: Usage{2, 4}})
+	history(0, Day{"2027-01-01", 6, 11}, Day{"2026-12-31", 12, 23})
+	check(Stats{Total: Usage{16, 31}})
 }
 
 func TestMeterAtomicSample(t *testing.T) {

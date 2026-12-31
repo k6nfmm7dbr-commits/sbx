@@ -39,16 +39,18 @@ Web 面板内嵌在 `sbx-core`，手机和电脑均可使用。数据保存在�
 | 趋势 | 按日查看节点汇总、转发汇总和单条转发历史，两类流量分开计量 |
 | 节点 | 切换节点或转发规则查看日历。代理节点可查看已识别的访问域名，纯端口转发不采集域名 |
 | 配置 | 管理、批量添加、分享节点，设置 DNS、限速、在线 IP 上限、来源地区和目的服务策略，配置 Telegram Bot |
-| 转发 | TCP、UDP 或双协议；支持 IP/CIDR 允许或禁止名单、IPv4 省份多选、在线 IP 上限和双向限速 |
+| 转发 | 目标可填 IP 或域名，TCP、UDP 或双协议；支持 IP/CIDR 允许或禁止名单、IPv4 省份多选、在线 IP 上限和双向限速 |
 
 支持 VLESS + Reality、Shadowsocks 2022、Trojan、AnyTLS、Snell v5/v6、SOCKS5。分享链接和导出文件含有凭据，请勿公开。使用自签证书时请注意客户端的证书验证设置。
 
-每日流量不按固定天数清理；域名明细另保留 180 天。转发需开启对应地址族的 IP 转发，在线 IP 依赖 conntrack。详见[端口转发](docs/forwarding.md)。
+每日流量、原始速率样本和已采集的节点域名明细均不按天数清理。请定期检查磁盘、备份数据库；历史查询分批加载。转发需开启对应地址族的 IP 转发，在线 IP 依赖 conntrack。详见[端口转发](docs/forwarding.md)。
 
 ## 升级与恢复
 
 ```bash
 sbx --version         # 查看版本
+sbx --doctor          # 诊断磁盘、数据库、服务与发布源
+sbx --backup          # 配置与数据库一致性快照（含凭据，保存在 /var/backups）
 sbx --update          # 升级到最新稳定 Release
 sbx --upgrade-status  # 查看未完成的升级
 ```

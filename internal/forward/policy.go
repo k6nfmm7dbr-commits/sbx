@@ -38,7 +38,7 @@ func policyFor(r Rule) (Policy, error) {
 	if p.Mode != "all" && p.Mode != "allowlist" && p.Mode != "denylist" || p.Mode != "all" && len(p.CIDRs) == 0 {
 		return p, fmt.Errorf("%w: 请检查来源名单", ErrInvalid)
 	}
-	ip, err := netip.ParseAddr(r.TargetIP)
+	ip, err := netip.ParseAddr(r.ListenIP)
 	if err != nil {
 		return p, ErrInvalid
 	}
@@ -70,7 +70,8 @@ func policyFor(r Rule) (Policy, error) {
 
 // Only forward traffic matching the original listener AND the resulting DNAT tuple.
 // Named counters outlive chain rebuilds. No arbitrary user text is interpolated.
-func renderFilters(rs []Rule) string {
+func renderFilters(rs []Rule) string { return renderGate(rs, nil, nil) }
+func renderGate(rs, previous []Rule, keep map[int64]bool) string {
 	var b strings.Builder
 	line := func(f string, a ...any) { fmt.Fprintf(&b, f+"\n", a...) }
 	line("add table inet sbx_meter")
@@ -79,10 +80,36 @@ func renderFilters(rs []Rule) string {
 	// The table may not exist yet (fresh host or an upgrade from a release
 	// without forwarding policies); "delete table" fails in that case, so
 	// create it first and then reset it.
-	line("add table inet sbx_gate")
-	line("delete table inet sbx_gate")
-	line("add table inet sbx_gate")
-	line("add chain inet sbx_gate transit { type filter hook forward priority -5; policy accept; }")
+	if len(keep) == 0 {
+		line("add table inet sbx_gate")
+		line("delete table inet sbx_gate")
+		line("add table inet sbx_gate")
+		line("add chain inet sbx_gate transit { type filter hook forward priority -5; policy accept; }")
+	} else {
+		// Only touch objects from the last successful apply. Flush references
+		// before deleting objects; no destroy or other new-kernel verbs.
+		line("flush chain inet sbx_gate transit")
+		for _, old := range previous {
+			if !old.Enabled {
+				continue
+			}
+			p, err := policyFor(old)
+			if err != nil {
+				return "invalid policy\n"
+			}
+			line("flush chain inet sbx_gate gate%d", old.ID)
+			line("delete chain inet sbx_gate gate%d", old.ID)
+			if p.Mode != "all" {
+				line("delete set inet sbx_gate src%d", old.ID)
+			}
+			if len(p.Provinces) > 0 {
+				line("delete set inet sbx_gate region%d", old.ID)
+			}
+			if p.MaxIPs > 0 && !keep[old.ID] {
+				line("delete set inet sbx_gate users%d", old.ID)
+			}
+		}
+	}
 	for _, r := range rs {
 		if !r.Enabled {
 			continue
@@ -120,7 +147,9 @@ func renderFilters(rs []Rule) string {
 			restrict("region", cidrs, true)
 		}
 		if p.MaxIPs > 0 {
-			line("add set inet sbx_gate users%d { type %s; flags dynamic,timeout; size %d; timeout 60s; gc-interval 5s; }", id, addr, p.MaxIPs)
+			if !keep[id] {
+				line("add set inet sbx_gate users%d { type %s; flags dynamic,timeout; size %d; timeout 60s; gc-interval 5s; }", id, addr, p.MaxIPs)
+			}
 			guard(fmt.Sprintf("update @users%d { %s timeout 60s }", id, src))
 			guard(fmt.Sprintf("%s != @users%d drop", src, id))
 		}

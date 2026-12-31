@@ -23,9 +23,6 @@ import (
 	"github.com/k6nfmm7dbr-commits/sbx/internal/nodes"
 )
 
-// sampleKeepSeconds 实时速率窗口（旧 SAMPLE_KEEP_SECONDS）。
-const sampleKeepSeconds = int64(120)
-
 // legacyBaselineKey 判断 counter_state 里的键是否是升级前旧后端写入的历史形态
 // （`sbx:n1:i@v4` —— 冒号分隔 + @family 后缀）。
 //
@@ -423,9 +420,6 @@ func (c *Collector) commitTick(ctx context.Context, deltas map[string]*deltaSlot
 		return err
 	}
 
-	if _, err := tx.ExecContext(ctx, "DELETE FROM samples WHERE ts < ?", ts-sampleKeepSeconds); err != nil {
-		return err
-	}
 	return tx.Commit()
 }
 
@@ -435,7 +429,7 @@ func (c *Collector) commitTick(ctx context.Context, deltas map[string]*deltaSlot
 //
 // This lock also covers SBX Apply/Clear/Repair. Taking it only around the SQL
 // transaction would let two samplers read the same baseline or let a repair
-// race a successful install. Do not hold it during retention cleanup.
+// race a successful install.
 //
 // 文件锁默认位于数据库同目录（traffic.db.collect.lock），这样服务进程与 CLI
 // 在使用同一配置文件时自然共享；`SBX_COLLECT_LOCK` 仅供测试/特殊部署覆盖。
@@ -559,6 +553,14 @@ func (c *Collector) commitSnapshot(ctx context.Context, tsMS int64, snapshot fir
 	c.mu.RUnlock()
 
 	// samples 主键是秒；保证极端调度/时钟回拨时仍单调，不覆盖上一条样本。
+	// 进程重启或并行 CLI 采样后，内存游标可能落后。持采集锁走时间索引查尾行。
+	var saved sql.NullInt64
+	if err := c.db.QueryRowContext(ctx, "SELECT MAX(ts) FROM samples WHERE ts>=?", wallTs).Scan(&saved); err != nil {
+		return err
+	}
+	if saved.Valid && saved.Int64 > prevSampleTs {
+		prevSampleTs = saved.Int64
+	}
 	ts := wallTs
 	if prevSampleTs != 0 && wallTs < prevSampleTs+1 {
 		ts = prevSampleTs + 1
@@ -795,13 +797,6 @@ func (c *Collector) warnThrottled(key, msg string, err error) {
 // 跨周期挂起后从当前重新对齐，不补跑假样本。
 func (c *Collector) Run(ctx context.Context) {
 	defer c.doneOnce.Do(func() { close(c.done) })
-	purgeDone := make(chan struct{})
-	go func() {
-		defer close(purgeDone)
-		c.runDomainRetention(ctx)
-	}()
-	defer func() { <-purgeDone }()
-
 	interval := time.Duration(c.cfg.Interval) * time.Second
 	if interval < time.Second {
 		interval = time.Second

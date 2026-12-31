@@ -67,6 +67,18 @@ func main() {
 			os.Exit(service.ClearUninstall())
 		}
 		os.Exit(service.Clear())
+	case "check-counters":
+		must(checkForwardCounters())
+	case "db-check":
+		if len(args) != 1 {
+			usageFatal()
+		}
+		must(inspectDatabase(""))
+	case "db-backup":
+		if len(args) != 2 {
+			usageFatal()
+		}
+		must(inspectDatabase(args[1]))
 	case "selftest":
 		os.Exit(service.SelfTest())
 	case "config-get":

@@ -5,17 +5,9 @@ import (
 	"encoding/json"
 	"log/slog"
 	"os"
-	"time"
 
 	"github.com/k6nfmm7dbr-commits/sbx/internal/clash"
 )
-
-// domainRetentionDays 是域名明细的保留天数。
-//
-// 表按 (天, 节点, 域名) 累积，不清理会随访问面扩大而无上限膨胀。保留期与流量趋势
-// 对齐（180 天），是为了让面板上的日历能回看任意一天访问过什么。
-// 代价是库文件会变大：单节点每天最多 5000 条域名，180 天最坏情况是几十万行。
-const domainRetentionDays = 180
 
 // clashClient 返回连接表客户端；sing-box 配置未变时复用同一个实例。
 //
@@ -78,50 +70,4 @@ func (c *Collector) observeDomains(ctx context.Context, day string) ([]domainDel
 		return nil, rollback
 	}
 	return c.domTracker.observe(conns, day), rollback
-}
-
-// Retention has its own worker/pool; no cleanup runs inside Tick, Apply or
-// the collection flock. One short SQLite writer transaction at a time, then
-// yield before draining the next batch; errors back off without stopping Tick.
-func (c *Collector) runDomainRetention(ctx context.Context) {
-	db := c.db.MaintenanceDB()
-	defer db.Close()
-	timer := time.NewTimer(0)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-			if ctx.Err() != nil {
-				return
-			}
-		}
-		// Use wall time rather than the injected sampling clock; this worker
-		// must not read mutable collector sampling state from another goroutine.
-		day := TodayAt(c.cfg.TZ, time.Now())
-		batchCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
-		more, err := purgeDomainsBatch(batchCtx, db, dayBefore(day, domainRetentionDays))
-		cancel()
-		switch {
-		case err != nil:
-			if ctx.Err() == nil {
-				slog.Debug("域名过期清理失败, 稍后重试", "err", err)
-			}
-			timer.Reset(time.Minute)
-		case more:
-			timer.Reset(2 * time.Second)
-		default:
-			timer.Reset(time.Hour)
-		}
-	}
-}
-
-// dayBefore 返回 day 往前 n 天的日期；day 形如 2006-01-02。
-func dayBefore(day string, n int) string {
-	t, err := time.ParseInLocation("2006-01-02", day, time.UTC)
-	if err != nil {
-		return day
-	}
-	return t.AddDate(0, 0, -n).Format("2006-01-02")
 }

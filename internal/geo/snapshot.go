@@ -239,32 +239,38 @@ func sameProvinceFile(a, b syscall.Stat_t) bool {
 }
 
 // The embedded geo dataset only covers IPv4. Unknown addresses stay blank.
-var onlinePrefixes = sync.OnceValue(func() map[netip.Prefix]string {
-	prefixes := make(map[netip.Prefix]string)
-	for _, name := range Names() {
-		cidrs, err := CIDRs([]string{name})
-		if err != nil {
-			continue
-		}
-		for _, text := range cidrs {
-			if p, err := netip.ParsePrefix(text); err == nil {
-				prefixes[p] = name
-			}
+type namedRange struct {
+	ipRange
+	name string
+}
+
+// Reuse the validated, merged ranges instead of re-parsing every CIDR.
+var onlineRanges = sync.OnceValue(func() []namedRange {
+	snapshot, err := EmbeddedProvinceSnapshot()
+	if err != nil {
+		return nil
+	}
+	var all []namedRange
+	for name, rs := range snapshot.ranges {
+		for _, r := range rs {
+			all = append(all, namedRange{r, name})
 		}
 	}
-	return prefixes
+	sort.Slice(all, func(i, j int) bool { return all[i].start < all[j].start })
+	return all
 })
 
 func LookupProvince(address string) string {
-	ip, _ := netip.ParseAddr(address)
-	ip = ip.Unmap()
-	if ip.Is4() {
-		prefixes := onlinePrefixes()
-		for bits := 32; bits >= 0; bits-- {
-			if name := prefixes[netip.PrefixFrom(ip, bits).Masked()]; name != "" {
-				return name
-			}
-		}
+	ip, err := netip.ParseAddr(address)
+	if err != nil || !ip.Unmap().Is4() {
+		return ""
+	}
+	a := ip.Unmap().As4()
+	k := be32(a[:])
+	rs := onlineRanges()
+	i := sort.Search(len(rs), func(i int) bool { return rs[i].end >= k })
+	if i < len(rs) && rs[i].start <= k {
+		return rs[i].name
 	}
 	return ""
 }

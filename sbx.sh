@@ -7,7 +7,7 @@
 set -Eeuo pipefail
 
 APP_NAME="SBX"
-APP_VERSION="3.0.35"
+APP_VERSION="3.0.36"
 
 # SBX_ROOT 仅用于测试/沙箱安装（把整套目录挪到前缀下），正常安装留空
 ROOT="${SBX_ROOT:-}"
@@ -1782,7 +1782,8 @@ menu_add_node() {
   echo "  0) 返回"
   echo
   printf '请选择: '
-  read -r c || true
+  read -r c || return 0
+  menu_current || return 1
   local rc=0
   case "$c" in
     1) add_vless || rc=$? ;; 2) add_ss || rc=$? ;; 3) add_trojan || rc=$? ;; 4) add_anytls || rc=$? ;; 5) menu_snell || rc=$? ;;
@@ -1802,7 +1803,8 @@ menu_snell() {
   echo "  0. 返回"
   echo
   printf '请选择: '
-  read -r c || true
+  read -r c || return 0
+  menu_current || return 1
   case "$c" in
     1) add_snell 5 ;;
     2) add_snell 6 ;;
@@ -2020,7 +2022,8 @@ menu_panel_settings() {
   echo "  0) 返回"
   echo
   printf '请选择: '
-  read -r c || true
+  read -r c || return 0
+  menu_current || return 1
   case "$c" in
     1) printf '新端口: '; read -r p || true
        sbx_change_panel_port "$p" || : ;;
@@ -2058,7 +2061,8 @@ menu_service() {
   echo "  0) 返回"
   echo
   printf '请选择: '
-  read -r c || true
+  read -r c || return 0
+  menu_current || return 1
   case "$c" in
     1|2|3|4) if ! sbx_host_runtime; then warn "沙箱或仅配置模式不操作宿主机服务或防火墙"
        else
@@ -2224,8 +2228,94 @@ uninstall_all() {
 pause() { printf '\n%s按回车继续...%s' "$C_DIM" "$C_RESET"; read -r _ || true; }
 
 # ---------------------------------------------------------------- 主菜单
+# Operations report only statuses, never configuration values or credentials.
+check_space() {
+  local dir=$1 need=$2 free
+  while [[ ! -d $dir && $dir != / ]]; do dir=${dir%/*}; dir=${dir:-/}; done
+  free=$(LC_ALL=C df -Pk -- "$dir" | awk 'END {print $4}') || return 1
+  [[ $free =~ ^[0-9]+$ ]] && (( free >= need )) || {
+    err "磁盘检查失败，至少需要 $((need/1024)) MiB 可用空间：$dir"; return 1;
+  }
+}
+
+preflight_storage() {
+  local size=0
+  if [[ -d $APP_DIR ]]; then
+    size=$(du -sk -- "$APP_DIR" | awk 'NR==1 {print $1}') || return 1
+    [[ $size =~ ^[0-9]+$ ]] || return 1
+  fi
+  # Database and WAL are not part of the upgrade snapshot. Do not charge
+  # their full (potentially multi-year) size against free space.
+  local item kb
+  for item in "$APP_DIR/traffic.db" "$APP_DIR/traffic.db-wal"; do
+    if [[ -f $item ]]; then
+      kb=$(du -sk -- "$item" | awk 'NR==1 {print $1}') || return 1
+      [[ $kb =~ ^[0-9]+$ ]] || return 1
+      size=$((size-kb))
+    fi
+  done
+  ((size>=0)) || size=0
+  check_space "$APP_DIR" "$((size+196608))" && check_space "$BIN_DIR" 131072
+}
+
+sbx_backup() (
+  umask 077
+  local base="$ROOT/var/backups" dir db nodes nft item
+  upgrade_inspect && [[ $UPGRADE_STATE == none ]] && ! upgrade_recovery_blocked || die "请先完成恢复"
+  upgrade_parent_chain "$base" allow-missing && mkdir -p -- "$base" && upgrade_parent_chain "$base" || die "备份目录不安全"
+  db=$(panel_get db) && nodes=$(panel_get nodes_file) && nft=$(panel_get nft_conf) || die "无法读取配置路径"
+  [[ -f $db && ! -L $db ]] || die "数据库不可用"
+  local size
+  size=$(du -sk -- "$db" "$APP_DIR" "$SB_DIR" | awk '{n+=$1} END{printf "%.0f",n}') || die "无法估算备份大小"
+  [[ $size =~ ^[0-9]+$ ]] && check_space "$base" "$((size+32768))" || die "备份空间不足"
+  dir=$(mktemp -d "$base/sbx-$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXX") || die "无法创建备份目录"
+  trap 'rm -rf -- "$dir"' EXIT
+  "$CORE_BIN" db-backup "$dir/traffic.db" || die "SQLite 备份校验失败"
+  local -a files=()
+  for item in "$PANEL_CONF" "$nodes" "$nft" "$STATE_JSON" "$CERT_DIR" "$APP_DIR/policy.nft" "$SB_DIR"; do
+    if [[ -e $item ]]; then
+      [[ $item == /* && ! -L $item ]] || die "配置路径异常"
+      files+=("${item#/}")
+    fi
+  done
+  tar -C / -czf "$dir/config.tar.gz" -- "${files[@]}" || die "配置备份失败"
+  (cd "$dir" && sha256sum config.tar.gz traffic.db >SHA256SUMS) || die "备份摘要生成失败"
+  trap - EXIT
+  ok "备份完成：$dir（含私密凭据，请妥善保管）"
+)
+
+sbx_doctor() {
+  local rc=0 tag version service
+  printf 'SBX v%s\n' "$APP_VERSION"
+  version=$(core_version_of "$CORE_BIN" 2>/dev/null) || version=unknown
+  if [[ $version == "$APP_VERSION" ]]; then ok "后端 v$version"; else warn "后端版本不匹配"; rc=1; fi
+  if preflight_storage; then ok "磁盘空间"; else rc=1; fi
+  if upgrade_inspect && [[ $UPGRADE_STATE == none && ! -d $APP_DIR/.install-pending ]] && ! upgrade_recovery_blocked; then ok "无未完成事务"; else warn "存在未完成或异常事务"; rc=1; fi
+  if "$CORE_BIN" db-check >/dev/null 2>&1; then ok "数据库检查"; else warn "数据库检查失败"; rc=1; fi
+  if upgrade_command "$SB_BIN" check -c "$SB_CONF" >/dev/null 2>&1; then ok "sing-box 配置"; else warn "sing-box 配置异常"; rc=1; fi
+  if sbx_host_runtime; then
+    for service in sing-box sbx-panel; do
+      if svc_do status "$service" >/dev/null 2>&1; then ok "$service 正常"; else warn "$service 异常"; rc=1; fi
+    done
+    if nft list tables >/dev/null 2>&1; then ok 'nftables'; "$CORE_BIN" check-counters 2>/dev/null || { warn "转发计数器异常或不可用"; rc=1; }; else warn 'nftables 异常'; rc=1; fi
+  fi
+  if tag=$(resolve_release_tag); then ok "目标 Release：$tag"; else warn "无法确定发布版本"; rc=1; fi
+  return "$rc"
+}
+
+menu_current() {
+  [[ -f "$SELF_PATH" && ! -L "$SELF_PATH" && $(remote_version "$SELF_PATH") == "$APP_VERSION" ]] && return 0
+  if [[ -f $SELF_PATH && ! -L $SELF_PATH ]] && upgrade_owned "$SELF_PATH" file && bash -n "$SELF_PATH" && [[ $(remote_version "$SELF_PATH") =~ ^[0-9]+(\.[0-9]+){2}$ ]]; then
+    info "管理脚本已更新，正在重新加载菜单"
+    unset SBX_SCRIPT_SHA256 SBX_UPDATE_SHA256 SBX_RELEASE_TAG
+    exec bash "$SELF_PATH"
+  fi
+  warn "管理脚本不可用，请重新运行 sbx，旧菜单已退出"
+  return 1
+}
 main_menu() {
   while :; do
+    menu_current || return 1
     banner
     local nnum
     nnum=$(core_node count)
@@ -2241,10 +2331,11 @@ main_menu() {
     echo "  0) 退出"
     echo
     printf '请选择: '
-    read -r c || true
+    read -r c || return 0
+    menu_current || return 1
     case "$c" in
       1) menu_settings ;;
-      2) do_update || warn "在线升级未完成"; pause ;;
+      2) do_update || warn "在线升级未完成"; menu_current || return 0; pause ;;
       3) uninstall_all ;;
       0|"") clear 2>/dev/null || true; exit 0 ;;
       *) warn "无效选择"; sleep 1 ;;
@@ -2372,7 +2463,8 @@ menu_notify() {
     echo "  0) 返回"
     echo
     printf '请选择: '
-    local c; read -r c || true
+    local c; read -r c || return 0
+    menu_current || return 1
     case "$c" in
       1) menu_notify_setup; pause ;;
       2) menu_notify_time; pause ;;
@@ -2397,7 +2489,8 @@ menu_settings() {
     echo "  0) 返回"
     echo
     printf '请选择: '
-    read -r c || true
+    read -r c || return 0
+    menu_current || return 1
     case "$c" in
       1) menu_panel_settings ;;
       2) menu_host ;;
@@ -2434,13 +2527,20 @@ install_self() {
 # Official release discovery happens exactly once per operation. Never fall back
 # to a rolling download, even when the ref lookup is unavailable.
 resolve_release_tag() {
-  local response latest
+  local response latest location
   if [[ -n "${SBX_RELEASE_TAG:-}" ]]; then
     sb_version_ge "$SBX_RELEASE_TAG" "$APP_VERSION" || return 1
     printf '%s\n' "$SBX_RELEASE_TAG"; return 0
   fi
-  response=$(curl -q --globoff -fsS --retry 2 --proto =https -m 15 "https://api.github.com/repos/$RELEASE_REPO/releases/latest") || return 1
+  if ! response=$(curl -q --globoff -fsS --retry 2 --proto =https -m 15 "https://api.github.com/repos/$RELEASE_REPO/releases/latest"); then
+    # Only trust the canonical repository's own release-tag redirect.
+    location=$(curl -q --globoff -fsS --proto =https -m 15 -o /dev/null -w '%{redirect_url}' "https://github.com/$RELEASE_REPO/releases/latest") || return 1
+    [[ $location == "https://github.com/$RELEASE_REPO/releases/tag/"* ]] || return 1
+    latest=${location##*/}
+    [[ $location == "https://github.com/$RELEASE_REPO/releases/tag/$latest" ]] || return 1
+  else
   latest=$(sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"(v[0-9]+(\.[0-9]+){2})".*/\1/p' <<< "$response")
+  fi
   [[ "$latest" =~ ^v[0-9]{1,9}(\.[0-9]{1,9}){2}$ ]] || return 1
   sb_version_ge "$latest" "$APP_VERSION" || return 1
   printf '%s\n' "$latest"
@@ -3330,6 +3430,7 @@ apply_update() {
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  preflight_storage || die "升级磁盘预检失败"
   stage_upgrade_binaries
   if [[ "$force" != --force && ! -f "$UPGRADE_DIR/stage/sing-box" ]] \
      && cmp -s -- "${BASH_SOURCE[0]}" "$SELF_PATH" && cmp -s -- "$UPGRADE_DIR/stage/sbx-core" "$CORE_BIN"; then
@@ -3342,6 +3443,14 @@ apply_update() {
   local kernel="$SB_BIN"
   if [[ -f "$UPGRADE_DIR/stage/sing-box" ]]; then kernel="$UPGRADE_DIR/stage/sing-box"; fi
   upgrade_command "$kernel" check -c "$SB_CONF" >/dev/null 2>&1 || die "内核配置预检失败；未停止现有服务"
+  FAIL_STAGE=database
+  if sbx_host_runtime; then
+    local live_db
+    live_db=$(panel_get db) || die "无法读取数据库路径"
+    if [[ -s $live_db ]]; then
+      timeout -k 5 180 "$UPGRADE_DIR/stage/sbx-core" db-check >/dev/null || die "SQLite 预检失败，未停止现有服务"
+    fi
+  fi
   FAIL_STAGE="node-ports"
   upgrade_check_node_ports || die "节点端口检查失败；未停止现有服务"
   FAIL_STAGE=snapshot
@@ -3422,6 +3531,7 @@ do_install() {
   require_root
   detect_platform
   info "系统: $OS_FAMILY / 初始化: $INIT_SYS / 架构: $(sb_arch)"
+  preflight_storage || die "安装磁盘预检失败"
   install_deps
   # 覆盖安装到「装过旧版但已不完整」的机器时，先清掉旧版 iptables 残留
   # （全新机器上是纯 no-op：没有 iptables.sh，也没有 SBX_IN/SBX_OUT 链）。
@@ -3531,6 +3641,8 @@ main() {
     --show) "$CORE_BIN" show; exit 0 ;;
     --upgrade-status) shift; upgrade_status "$@"; exit $? ;;
     --recover-upgrade) shift; upgrade_recover "$@"; exit $? ;;
+    --doctor) require_root; detect_platform; sbx_doctor; exit $? ;;
+    --backup) require_root; detect_platform; upgrade_with_lock sbx_backup; exit $? ;;
     --repair-install)
       require_root; detect_platform
       upgrade_with_lock repair_install
@@ -3565,6 +3677,9 @@ SBX_RAW_URL 仅为旧版保留，安装及升级不会从它下载。
   --update --force   强制重装固定分发版本
   --upgrade-status   查看中断的升级事务
   --recover-upgrade  显式恢复中断的升级事务
+  --doctor           检查服务、磁盘、数据库和 Release
+  --backup           备份配置与 SQLite 数据库
+  --repair-install   修复未完成的安装
   --show             命令行查看流量统计
   --panel-url        输出面板访问地址
   --apply-firewall   重建流量计数规则

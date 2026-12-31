@@ -655,7 +655,7 @@ async function slowPolling() {
 }
 
 (async () => {
-  for (const test of [forwardSave, forwardAdvanced, forwardTrend, homePolling, slowPolling, shareDrawer, shareDownload, dailyTable, statisticalDay, policyNumbers, nodeOutboundDNS, staleNodeEditorSave, onlineIPDrawer, connectionCountStatus]) {
+  for (const test of [forwardSave, forwardAdvanced, forwardTrend, homePolling, slowPolling, shareDrawer, shareDownload, dailyTable, historyCalendar, statisticalDay, policyNumbers, nodeOutboundDNS, staleNodeEditorSave, onlineIPDrawer, connectionCountStatus]) {
     await test();
     console.log('✓ ' + test.name);
   }
@@ -676,6 +676,12 @@ async function forwardSave(){
     assert.match(h.query('#forward-form [role=alert]').textContent,/HTTP 400/);
     fail=false;submit();await tick();assert.equal(data.protocol,'tcp+udp');assert.equal(data.listen_port,20001);
     h.query('.forward-edit').click();assert.equal(h.el('forward-target-host').value,'198.18.0.6');
+    h.el('forward-cancel').click();h.el('forward-create-open').click();
+    set('target-host','relay.example.com'); h.el('forward-target-host').dispatchEvent(new h.window.Event('input'));
+    assert.equal(h.el('forward-family-row').hidden,false);
+    set('family','::');set('listen-port',20002);set('target-port',443);submit();await tick();
+    assert.equal(data.target_host,'relay.example.com');assert.equal(data.listen_host,'::');
+    h.query('.forward-edit').click();assert.equal(h.el('forward-family').value,'::');
   }finally{h.window.close();}
 }
 
@@ -703,16 +709,53 @@ async function forwardAdvanced(){
   }finally{h.window.close();}
 }
 async function forwardTrend(){
+  const pending=deferred();
+  const rows=Array.from({length:181},(_,i)=>new Date(Date.UTC(2026,0,1-i)).toISOString().slice(0,10));
+  let slow=false;
   const h=panel('daily',u=>{
-    if(u.pathname==='/api/daily')return reply({days:[]});
     if(u.pathname==='/api/port-forwards')return reply({rules:[{id:7,name:'测试'}]});
-    if(u.pathname.endsWith('/history'))return reply({days:Array.from({length:181},(_,i)=>({day:new Date(Date.UTC(2026,0,i+1)).toISOString().slice(0,10),up:10,down:u.pathname.includes('/7/')?1:2}))});
+    if(u.pathname==='/api/daily'||u.pathname.endsWith('/history')){
+      const before=u.searchParams.get('before'),limit=Number(u.searchParams.get('limit'));
+      if(slow&&u.pathname.includes('/7/'))return pending.promise;
+      const days=rows.filter(r=>!before||r<before).slice(0,limit);
+      if(u.pathname==='/api/daily')return reply({days:days.reverse().map(day=>({day,rx:3,tx:4}))});
+      return reply({days:days.map(day=>({day,up:10,down:u.pathname.includes('/7/')?1:2}))});
+    }
   });
   try{
     await tick();const sel=h.el('daily-source');
-    for(const [key,sum] of [['all','12 B'],['7','11 B'],['','暂无数据']]){
+    const first=()=>h.query('#daily-table tbody tr td').textContent;
+    for(const [key,sum] of [['','7 B'],['all','12 B'],['7','11 B']]){
       sel.value=key;sel.onchange();await tick();assert.ok(h.el('daily-table').textContent.includes(sum));
-      if(key) assert.equal(h.query('#daily-table tbody tr:last-child td').textContent,'2026-01-01');
+      assert.equal(first(),rows[0]);
+      h.el('daily-older').click();await tick();assert.equal(first(),rows[90]);
+      h.intervals.get(60000)();await tick();assert.equal(first(),rows[90]);
+      h.el('daily-older').click();await tick();assert.equal(first(),rows[180]);
+      assert.ok(h.el('daily-older').disabled);
+      h.el('daily-newer').click();await tick();assert.equal(first(),rows[90]);
     }
+    slow=true;h.el('daily-older').click();sel.value='';sel.onchange();await tick();
+    pending.resolve(reply({days:[]}));await tick();assert.equal(first(),rows[0]);
+  }finally{h.window.close();}
+}
+
+async function historyCalendar(){
+  const pending=deferred();
+  const h=panel('node',u=>{
+    if(u.pathname==='/api/node-domains')return reply({domains:[],total:0});
+    if(u.pathname==='/api/daily'){
+      const before=u.searchParams.get('before');
+      if(before==='2026-01-01')return pending.promise;
+      return reply({days:[{day:before?'2025-11-29':'2026-01-02',rx:1,tx:3}]});
+    }
+  });
+  try{
+    await tick();const prev=()=>h.query('[data-cal="-1"]').click();
+    prev();prev();await tick();
+    pending.resolve(reply({days:[{day:'2025-12-31',rx:1,tx:2}]}));await tick();
+    assert.equal(h.query('.cal-cell.sel').dataset.day,'2025-11-29');
+    assert.equal(h.byPath('/api/node-domains').at(-1).u.searchParams.get('day'),'2025-11-29');
+    assert.equal(h.byPath('/api/daily').at(-1).u.searchParams.get('before'),'2025-12-01');
+    assert.ok(h.byPath('/api/daily').every(r=>r.u.searchParams.get('limit')==='31'));
   }finally{h.window.close();}
 }

@@ -10,12 +10,6 @@ import (
 )
 
 const (
-	// maxDomainsPerScope 是单个节点每天保留的域名条目上限。
-	// 超出后新域名统一归入 otherDomain——异常流量（端口扫描、随机子域）能让
-	// 域名数无限膨胀，必须封顶。
-	maxDomainsPerScope = 5000
-	// otherDomain 是超出上限后的归并处。
-	otherDomain = "(其它域名)"
 	// unknownDomain 表示客户端没有把域名交给服务端（只有 IP 可看）。
 	unknownDomain = "(未知域名)"
 	// maxDomainLen 限制单个域名的存储长度，防御异常超长 host。
@@ -51,9 +45,7 @@ type connCursor struct{ up, down int64 }
 // 所以只能高频轮询、对每个连接 ID 做差分累加，关闭的连接连最后一段增量
 // 一起丢掉（这是该数据源的固有精度损失，接口层会给出「未归类」让偏差可见）。
 type domainTracker struct {
-	last  map[string]connCursor
-	known map[string]map[string]struct{} // scope → 当天已出现过的域名
-	day   string
+	last map[string]connCursor
 	// primed 表示是否已用一轮连接表建立过基线。
 	//
 	// 为什么必须有它：Clash API 的 upload/download 是「该连接自建立以来的累计值」，
@@ -67,8 +59,7 @@ type domainTracker struct {
 
 func newDomainTracker() *domainTracker {
 	return &domainTracker{
-		last:  map[string]connCursor{},
-		known: map[string]map[string]struct{}{},
+		last: map[string]connCursor{},
 	}
 }
 
@@ -83,30 +74,19 @@ func (t *domainTracker) snapshot() func() {
 	for id, cur := range t.last {
 		saved[id] = cur
 	}
-	savedDay := t.day
 	savedPrimed := t.primed
 	return func() {
 		t.last = saved
 		// 首轮基线被回滚时 primed 也必须回退：否则下一轮会认为基线已建立，
 		// 把全部连接按「已存在」处理，直接漏掉整整一轮。
 		t.primed = savedPrimed
-		if t.day != savedDay {
-			// 跨天被回滚：恢复 day 让下一轮差分对到正确的日期。
-			// known（当天已知域名集合）不回滚——它只影响 5000 上限计数，
-			// 深拷贝成本不值当；跨天与提交失败同 tick 撞上的概率极低，
-			// 最坏后果也仅是上限重新放行一批已记录过的域名。
-			t.day = savedDay
-		}
+
 	}
 }
 
 // observe 用一次连接表快照算出本轮增量。返回的切片元素即待入账的数据。
 // 跟踪器生命期内的第一轮只建立基线（返回空），见 primed 的注释。
-func (t *domainTracker) observe(conns []clash.Connection, day string) []domainDelta {
-	if t.day != day { // 跨天：域名计数重置
-		t.day = day
-		t.known = map[string]map[string]struct{}{}
-	}
+func (t *domainTracker) observe(conns []clash.Connection, _ string) []domainDelta {
 	priming := !t.primed
 	agg := map[domainKey]*domainDelta{}
 	seen := make(map[string]struct{}, len(conns))
@@ -131,7 +111,7 @@ func (t *domainTracker) observe(conns []clash.Connection, day string) []domainDe
 			continue // 不是 sbx 管理的节点（用户自建 inbound）
 		}
 		scope := "node:" + id
-		dom := t.classify(scope, normalizeHost(c.Metadata))
+		dom := normalizeHost(c.Metadata)
 		if priming {
 			// 首轮：游标与域名集合都已就位，但字节/次数一律不入账——
 			// 这些连接的累计值发生在本次跟踪开始之前，不是本轮增量。
@@ -171,23 +151,6 @@ func (t *domainTracker) observe(conns []clash.Connection, day string) []domainDe
 		return out[i].domain < out[j].domain
 	})
 	return out
-}
-
-// classify 做域名上限保护。
-func (t *domainTracker) classify(scope, dom string) string {
-	set := t.known[scope]
-	if set == nil {
-		set = map[string]struct{}{}
-		t.known[scope] = set
-	}
-	if _, ok := set[dom]; ok {
-		return dom
-	}
-	if len(set) >= maxDomainsPerScope {
-		return otherDomain
-	}
-	set[dom] = struct{}{}
-	return dom
 }
 
 // nodeIDFromTag 从入站标签里取出节点 id（"sbx-n12" → "12"）。
@@ -251,25 +214,8 @@ ON CONFLICT(day, scope, domain) DO UPDATE SET
 	return nil
 }
 
-const domainPurgeBatchSize = 256
-
-// Use the (day, scope, domain) primary-key index to seek and collect only one
-// batch. rowid works with the existing domain_daily schema and avoids SQLite's
-// optional DELETE-LIMIT extension. One statement is an atomic transaction.
-func purgeDomainsBatch(ctx context.Context, db *sql.DB, beforeDay string) (more bool, err error) {
-	res, err := db.ExecContext(ctx, `
-DELETE FROM domain_daily WHERE rowid IN (
-    SELECT rowid FROM domain_daily WHERE day < ? ORDER BY day, scope, domain LIMIT ?
-)`, beforeDay, domainPurgeBatchSize)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n == domainPurgeBatchSize, err
-}
-
 // DomainReport returns all components of the API response from one SQLite
-// snapshot. This also pins the reads relative to concurrent retention/reset.
+// snapshot. This also pins the reads relative to concurrent writes/resets.
 func DomainReport(ctx context.Context, db *sql.DB, fromDay, toDay, scope string, limit int) ([]DomainRow, int64, int64, error) {
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {

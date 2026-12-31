@@ -9,6 +9,7 @@ import (
 	"github.com/k6nfmm7dbr-commits/sbx/internal/nodes"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -44,7 +45,12 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 			}
 			id = v
 		}
-		days, err := s.forward.History(r.Context(), id)
+		before, limit, err := historyBounds(r.URL.RawQuery)
+		if err != nil {
+			s.forwardError(w, r, err)
+			return
+		}
+		days, err := s.forward.HistoryPage(r.Context(), id, before, limit)
 		if err != nil {
 			s.forwardError(w, r, err)
 			return
@@ -67,7 +73,7 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 			stats := s.forward.Summary()
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 			defer cancel()
-			online, err := forward.ReadOnline(ctx, rows)
+			online, err := forward.CachedOnline(ctx, rows)
 			if err != nil {
 				online = nil
 			}
@@ -95,14 +101,6 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 	id, e := strconv.ParseInt(parts[0], 10, 64)
 	if e != nil {
 		s.sendJSON(w, r, 400, map[string]string{"error": "invalid id"})
-		return
-	}
-	if len(parts) == 2 && parts[1] == "reset" && r.Method == http.MethodPost {
-		if e = s.forward.Reset(r.Context(), id); e != nil {
-			s.forwardError(w, r, e)
-			return
-		}
-		s.sendJSON(w, r, 200, map[string]bool{"ok": true})
 		return
 	}
 	if len(parts) == 2 && parts[1] == "toggle" && r.Method == http.MethodPost {
@@ -172,4 +170,25 @@ func forwardIP(value any, v6 bool) string {
 		return ""
 	}
 	return ip.String()
+}
+
+func historyBounds(raw string) (string, int, error) {
+	q, err := url.ParseQuery(raw)
+	if err != nil || len(q["before"]) > 1 || len(q["limit"]) > 1 {
+		return "", 0, forward.ErrInvalid
+	}
+	before := q.Get("before")
+	if q.Has("before") {
+		if _, err = time.Parse(time.DateOnly, before); err != nil {
+			return "", 0, forward.ErrInvalid
+		}
+	}
+	if !q.Has("limit") {
+		return before, 0, nil
+	}
+	n, err := strconv.ParseUint(q.Get("limit"), 10, 16)
+	if err != nil || n < 1 || n > 366 {
+		return "", 0, forward.ErrInvalid
+	}
+	return before, int(n), nil
 }

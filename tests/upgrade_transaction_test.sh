@@ -4,7 +4,7 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-export MOCK_TMP="$tmp" MOCK_PIN=v3.0.35
+export MOCK_TMP="$tmp" MOCK_PIN=v3.0.36
 export SBX_ROOT="$tmp/root" SBX_LOCK="$tmp/node.lock" MOCK_FAIL=none
 unset SBX_SCRIPT_SHA256 SBX_UPDATE_SHA256 SBX_RELEASE_TAG SBX_RAW_BASE SBX_GH_PROXY SBX_SB_VERSION SBX_CORE_BIN SBX_SB_BIN SBX_NO_SERVICE
 export PATH="$tmp/bin:$PATH"
@@ -40,8 +40,8 @@ fi
 case "$url" in
   https://api.github.com/repos/k6nfmm7dbr-commits/sbx/releases/latest)
     [[ $MOCK_FAIL != lookup ]] || exit 22
-    echo '{"tag_name":"v3.0.35"}'; exit 0 ;;
-  https://github.com/k6nfmm7dbr-commits/sbx/releases/download/v3.0.35/*|https://mirror.invalid/bin/sbx-core-linux-amd64)
+    echo '{"tag_name":"v3.0.36"}'; exit 0 ;;
+  https://github.com/k6nfmm7dbr-commits/sbx/releases/download/v3.0.36/*|https://mirror.invalid/bin/sbx-core-linux-amd64)
     for ((i=0; i<${#args[@]}; i++)); do
       if [[ ${args[i]} == -o ]]; then cp -- "$MOCK_TMP/artifacts/${url##*/}" "${args[i+1]}"; exit; fi
     done ;;
@@ -128,7 +128,7 @@ set -euo pipefail
 # Fixture identity (old/new differs only in this line).
 new=1
 if [[ "$1" == version ]]; then
-  echo 'sbx-core v3.0.35'
+  echo 'sbx-core v3.0.36'
   exit 0
 fi
 printf 'core %s %s\n' "$new" "$*" >> "$MOCK_TMP/calls"
@@ -137,6 +137,8 @@ case "$1:$*" in
   'config-get:config-get port') echo 9090 ;;
   'config-get:config-get nodes_file') echo "$SBX_DIR/custom-nodes.json" ;;
   'config-get:config-get nft_conf') echo "$SBX_DIR/custom-nft.conf" ;;
+  'config-get:config-get db') echo "$SBX_DIR/traffic.db" ;;
+  db-check:*) [[ $MOCK_FAIL != database ]] ;;
   config-migrate:*)
     [[ "$new" == 1 ]]
     touch "$MOCK_TMP/new-core"
@@ -238,7 +240,7 @@ cmp "$bin/sbx-core" "$tmp/artifacts/sbx-core-linux-amd64"
 file_is "$app/traffic.db" old-db
 file_is "$app/custom-nodes.json" new-nodes
 [[ $(rg -c '/releases/latest$' "$tmp/calls") == 1 ]]
-[[ $(rg -c "^curl .+/releases/download/v3[.]0[.]35/" "$tmp/calls") == 3 ]]
+[[ $(rg -c "^curl .+/releases/download/v3[.]0[.]36/" "$tmp/calls") == 3 ]]
 [[ $(rg -c '^curl https://mirror.invalid/bin/sbx-core-linux-amd64$' "$tmp/calls") == 1 ]]
 ! rg -q 'service sbx-firewall stop|unexpected rc-update' "$tmp/calls"
 [[ ! -e "$app/.upgrade-transaction" ]]
@@ -278,14 +280,14 @@ for failure in apt nft; do
 done
 echo 'PASS: read-only APT and nftables preflight abort before live upgrade'
 
-for failure in kernel ports ss; do
+for failure in kernel database ports ss; do
   reset
   MOCK_FAIL=$failure run fail
   restored
   if rg -q 'service .* stop|config-migrate' "$tmp/calls"; then report_fail 'late preflight'; fi
   diag=("$app"/.sbx-failure.*)
   [[ ${#diag[@]} == 1 && $(stat -c %a "${diag[0]}") == 600 ]]
-  rg -qx 'stage=(kernel-check|node-ports)' "${diag[0]}"
+  rg -qx 'stage=(kernel-check|node-ports|database)' "${diag[0]}"
   rg -qx 'outcome=not-applied' "${diag[0]}"
   if rg -q 'sensitive-stderr' "${diag[0]}" "$tmp/out"; then report_fail 'leaked stderr'; fi
 done

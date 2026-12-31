@@ -302,11 +302,12 @@ function renderLive(v) {
 }
 
 /* ---------- 明细表格 ---------- */
-var cache = { daily: null, dailyFetchedAt: 0, nodeDaily: Object.create(null) };
-var dailyRequest = 0;
-var dailyEpoch = 0;
-var nodeDailyRequest = 0;
-var nodeDailyEpoch = 0;
+var cache = { nodeDaily: Object.create(null) };
+var dailyRequest = 0, nodeDailyRequest = 0;
+var trend = { source: null, cursors: [''], oldest: '' };
+var newer = document.getElementById('daily-newer'), older = document.getElementById('daily-older');
+newer.onclick = function () { loadDaily(false, trend.cursors.slice(0, -1)); };
+older.onclick = function () { loadDaily(false, trend.cursors.concat(trend.oldest)); };
 
 function renderTable(hostId, rows) {
   var host = document.getElementById(hostId); if (!host) return;
@@ -323,7 +324,47 @@ function renderTable(hostId, rows) {
   html += '</tbody></table></div>';
   host.innerHTML = html;
 }
-function drawDaily() { if (!document.getElementById('daily-source').value && cache.daily) renderTable('daily-table', cache.daily); }
+// 两类历史接口顺序和方向字段不同，统一成升序，游标始终排除边界日。
+async function historyRows(source, scope, limit, before) {
+  const params = { limit };
+  if (before) params.before = before;
+  if (scope) params.scope = scope;
+  const path = source ? '/api/port-forwards' + (source === 'all' ? '' : '/' + encodeURIComponent(source)) + '/history' : '/api/daily';
+  const data = await api(path, params, true);
+  return (data.days || []).map(r => source ? { day:r.day, rx:r.up, tx:r.down } : r)
+    .sort((a,b) => a.day.localeCompare(b.day));
+}
+
+async function loadDaily(force, cursors) {
+  const sel = document.getElementById('daily-source'), source = sel.value;
+  const request = ++dailyRequest, size = 90;
+  const current = () => request === dailyRequest && sel.value === source;
+  if (trend.source !== source) {
+    trend = { source, cursors:[''], oldest:'' };
+    setText('daily-table','正在加载…');
+  }
+  const target = cursors || trend.cursors;
+  newer.disabled = older.disabled = true;
+  setText('daily-page','加载中…');
+  try {
+    const rows = await historyRows(source, '', size + 1, target[target.length - 1]);
+    if (!current()) return;
+    const page = rows.slice(-size);
+    trend = { source, cursors:target, oldest:rows.length > size ? page[0].day : '' };
+    renderTable('daily-table', page);
+    setText('daily-page', '第 ' + target.length + ' 页');
+  } catch (e) {
+    if (!current()) return;
+    setText('daily-page','加载失败');
+    if (target.length === 1 && !trend.oldest) setText('daily-table', '历史不可用：' + e.message);
+    toast(e.message);
+  } finally {
+    if (current()) {
+      newer.disabled = trend.cursors.length <= 1;
+      older.disabled = !trend.oldest;
+    }
+  }
+}
 
 /* ---------- 节点详情：用日历选日期 ---------- */
 // 节点有长期历史记录，平铺成表格既长又看不出哪天有流量，所以换成日历：
@@ -341,6 +382,8 @@ function selectedNodeDay(id) {
 // 日期带过来（那个日期在新节点上可能根本没有记录）。
 function resetCalendar(id) {
   if (calState.nodeId === id) return;
+  ++domainsRequest;
+  cache.nodeDaily = Object.create(null);
   calState.nodeId = id;
   calState.day = null;
   calState.picked = false;
@@ -431,7 +474,14 @@ function bindCalendar() {
       var d = new Date(Date.UTC(calState.y, calState.m + Number(nav.getAttribute('data-cal')), 1));
       calState.y = d.getUTCFullYear();
       calState.m = d.getUTCMonth();
+      calState.picked = true;
+      calState.day = calState.y + '-' + pad2(calState.m + 1) + '-01';
+      ++domainsRequest;
+      cache.nodeDaily[String(state.nodeId)] = {days:[]};
       drawNodeDaily();
+      ['node-domains-title','node-domains-table','node-domains-meta','domain-source'].forEach(k => setText(k,''));
+      setText('node-day-summary','正在加载…');
+      loadNodeDaily(true, true);
       return;
     }
     var cell = e.target && e.target.closest ? e.target.closest('[data-day]') : null;
@@ -444,49 +494,40 @@ function bindCalendar() {
     loadNodeDomains(true);  // 域名跟着切到选中那天
   });
 }
-function loadDaily(force) {
-  if (document.getElementById('daily-source').value) return forwardHistory();
-  if (!force && cache.daily && Date.now() - cache.dailyFetchedAt < 60000) {
-    if (activeView === 'daily') drawDaily();
-    return Promise.resolve();
-  }
-  var request = ++dailyRequest, epoch = dailyEpoch;
-  return api('/api/daily', { days: 0 }).then(function (d) {
-    if (epoch !== dailyEpoch) return;
-    cache.daily = d.days || [];
-    cache.dailyFetchedAt = Date.now();
-    if (activeView === 'daily' && request === dailyRequest) drawDaily();
-  }).catch(function (e) { if (e.message !== '未登录') toast(e.message); });
-}
-function loadNodeDaily(force) {
-  if (state.nodeId == null) return Promise.resolve();
-  var id = String(state.nodeId), cached = cache.nodeDaily[id];
+async function loadNodeDaily(force, navigating) {
+  if (state.nodeId == null) return;
+  const id = String(state.nodeId);
   resetCalendar(id);
-  if (!force && cached) {
+  const request = ++nodeDailyRequest;
+  const current = () => request === nodeDailyRequest && String(state.nodeId) === id && activeView === 'node';
+  const cached = cache.nodeDaily[id];
+  if (!force && cached && Date.now() - cached.fetchedAt < 60000) {
     drawNodeDaily();
-    // 日期要先确定下来，域名查询才知道该查哪一天。
     loadNodeDomains(false);
-    if (Date.now() - cached.fetchedAt < 60000) return Promise.resolve();
+    return;
   }
-  var request = ++nodeDailyRequest, epoch = nodeDailyEpoch;
   if (!cached) {
-    ['node-day-summary','node-domains-table','node-domains-meta','domain-source'].forEach(k=>setText(k,''));
-    var host = document.getElementById('node-cal');
-    if (host) host.innerHTML = '<div class="empty">正在加载节点趋势…</div>';
+    ['node-day-summary','node-domains-title','node-domains-table','node-domains-meta','domain-source'].forEach(k=>setText(k,''));
+    setText('node-cal','正在加载节点趋势…');
   }
-  const source=id.startsWith('f:') ? api('/api/port-forwards/'+encodeURIComponent(id.slice(2))+'/history',{days:0},true)
-    .then(d=>({days:(d.days||[]).map(r=>({day:r.day,rx:r.up,tx:r.down})).sort((a,b)=>a.day.localeCompare(b.day))}))
-    : api('/api/daily', { days: 0, scope: 'node:' + id });
-  return source
-    .then(function (d) {
-      if (epoch !== nodeDailyEpoch) return;
-      cache.nodeDaily[id] = { days: d.days || [], fetchedAt: Date.now() };
-      if (activeView === 'node' && String(state.nodeId) === id && request === nodeDailyRequest) {
-        drawNodeDaily();
-        loadNodeDomains(force);
-      }
-    })
-    .catch(function (e) { if (e.message !== '未登录') toast(e.message); });
+  // 首次请求最近 31 条以兼容已删除节点；翻月后按下月首日定位。
+  const month = calState.picked ? calState.day.slice(0,7) : '';
+  const before = month ? new Date(Date.UTC(calState.y,calState.m+1,1)).toISOString().slice(0,10) : '';
+  const forward = id.startsWith('f:');
+  try {
+    let days = await historyRows(forward ? id.slice(2) : '', forward ? '' : 'node:' + id, 31, before);
+    if (!current()) return;
+    if (month) days = days.filter(row => row.day.startsWith(month + '-'));
+    if (navigating && days.length) calState.day = days[days.length - 1].day;
+    cache.nodeDaily[id] = { days, fetchedAt: Date.now() };
+    drawNodeDaily();
+    loadNodeDomains(force);
+  } catch (e) {
+    if (!current()) return;
+    if (!cached || navigating) setText('node-day-summary','历史加载失败');
+    if (!cached) setText('node-cal','');
+    toast(e.message);
+  }
 }
 
 /* ---------- 节点配置页：新增 / 查看分享 / 编辑 / 删除 ---------- */
@@ -551,13 +592,12 @@ var deleteHistoryNote = '该节点的流量历史会完整保留（每日明细�
 var batchDeleteHistoryNote = '这些节点的流量历史会完整保留（每日明细与累计都留着），之后仍可在「日报 → 节点」下拉的「历史节点（已删除）」里查看。';
 
 function refreshAfterNodeMutation() {
-  cache.daily = null;
-  cache.dailyFetchedAt = 0;
+  trend.source = null;
   cache.nodeDaily = Object.create(null);
-  dailyRequest++;
-  dailyEpoch++;
-  nodeDailyRequest++;
-  nodeDailyEpoch++;
+  domainsCache = {};
+  ++domainsRequest;
+  ++dailyRequest;
+  ++nodeDailyRequest;
   return Promise.all([loadManageNodes(), loadSummary()]).then(function () {
     if (activeView === 'daily') return loadDaily();
     if (activeView === 'node') return loadNodeDaily(true);
@@ -839,7 +879,9 @@ function loadNodeDomains(force) {
     var host0 = document.getElementById('node-domains-table');
     if (host0) host0.innerHTML = '<div class="empty">正在加载…</div>';
   }
-  api('/api/node-domains', { id: id, day: day, limit: 100 }).then(function (d) {
+  api('/api/node-domains', { id: id, day: day, limit: 100 }, !!force).then(function (d) {
+    if (!isCurrent()) return;
+    if (Object.keys(domainsCache).length >= 32) domainsCache = {};
     domainsCache[key] = { data: d, fetchedAt: Date.now() };
     if (isCurrent()) drawNodeDomains();
   }).catch(function (e) { if (isCurrent() && e.message !== '未登录') toast(e.message); });
@@ -1510,19 +1552,14 @@ function forwardingAddress(host) {
 }
 function forwardField(k){return document.getElementById('forward-'+k);}
 function forwardTitle(r){return r.name || '端口 '+r.listen_port;}
-async function forwardHistory(){
-  const sel=document.getElementById('daily-source'), id=sel.value, request=++dailyRequest;
-  const host=document.getElementById('daily-table');
-  try {
-    const data=await api('/api/port-forwards'+(id==='all'?'':'/'+encodeURIComponent(id))+'/history',{days:0},true);
-    if(request===dailyRequest && id===sel.value) renderTable('daily-table',(data.days||[]).slice().sort((a,b)=>a.day.localeCompare(b.day)).map(d=>({day:d.day,rx:d.up,tx:d.down})));
-  } catch(e){if(request===dailyRequest && id===sel.value)host.textContent='转发历史不可用：'+e.message;}
-}
 const dailySource=document.getElementById('daily-source');
+let dailyListRequest = 0;
 dailySource.onchange=()=>{
+  const request = ++dailyListRequest;
+  trend.source = null;
   setText('daily-table','正在加载…');
   if(dailySource.value==='all') api('/api/port-forwards').then(v=>{
-    if(dailySource.value!=='all')return;
+    if(request!==dailyListRequest || dailySource.value!=='all')return;
     dailySource.length=2;
     for(const r of v.rules||[])dailySource.add(new Option('转发 · '+forwardTitle(r),String(r.id)));
   }).catch(()=>toast('无法加载转发列表'));
@@ -1546,7 +1583,7 @@ async function forwardLoad(){
       const limits=[p.max_ips && `最多 ${p.max_ips} IP`,p.up_mbps && `↑ ${p.up_mbps} Mbps`,p.down_mbps && `↓ ${p.down_mbps} Mbps`,{allowlist:'允许名单',denylist:'禁止名单'}[p.mode],p.provinces?.length && '省份限制'].filter(Boolean).join(' · ');
       return `<article class="forward-row" data-forward-id="${esc(id)}">
         <div class="forward-route"><strong>${esc(forwardTitle(r))}</strong> <span class="protocol-badge ${r.protocol==='udp'?'udp':'tcp'}">${esc((r.protocol||'tcp').toUpperCase())}</span>
-        <div class="endpoints"><div><small>监听端口</small><b>${esc(r.listen_port)}</b><small>${esc(forwardingAddress(r.listen_host))}</small></div><span class="forward-arrow">→</span><div><small>目标地址</small><b>${esc(r.target_host)}</b><small>端口 ${esc(r.target_port)}</small></div></div></div>
+        <div class="endpoints"><div><small>监听端口</small><b>${esc(r.listen_port)}</b><small>${esc(forwardingAddress(r.listen_host))}</small></div><span class="forward-arrow">→</span><div><small>目标地址</small><b>${esc(r.target_host)}</b>${r.resolved_ip?`<small>${esc(r.resolved_ip)}</small>`:''}<small>端口 ${esc(r.target_port)}</small></div></div></div>
         ${limits?`<p class="hint">${esc(limits)}</p>`:''}
         ${s?`<div class="forward-stats">${stats}</div><div class="forward-rate"><span class="up">↑ ${fmtRate(s.rate_up)}</span> <span class="down">↓ ${fmtRate(s.rate_down)}</span></div>`:'<p class="hint">流量统计不可用</p>'}
         ${ips?`<details ${expanded.has(String(id))?'open':''}><summary>在线 IP · ${ips.length}　连接 · ${ips.reduce((n,x)=>n+x.tcp+x.udp,0)}</summary>${ips.map(x=>`<div class="forward-peer">${esc(x.ip)} ${esc(x.province)}<small>TCP ${esc(x.tcp)} · UDP ${esc(x.udp)}</small></div>`).join('')||'暂无连接'}</details>`:'<p class="hint">在线 IP 不可用</p>'}
@@ -1566,6 +1603,16 @@ function forwardOpen(r) {
   const allBtn=document.getElementById('forward-province-all'), noneBtn=document.getElementById('forward-province-none');
   if(allBtn) allBtn.onclick=()=>forwardField('provinces').querySelectorAll('input').forEach(x=>x.checked=true);
   if(noneBtn) noneBtn.onclick=()=>forwardField('provinces').querySelectorAll('input').forEach(x=>x.checked=false);
+  const target=forwardField('target-host'),family=forwardField('family');
+  family.value=r?.listen_host?.includes(':')?'::':'0.0.0.0';
+  target.oninput=()=>{
+    const name=target.value.trim();
+    const show=!!name&&!name.includes(':')&&!/^[0-9.]+$/.test(name);
+    forwardField('family-row').hidden=!show;
+    forwardField('family-row').style.display=show?'grid':'none';
+    family.disabled=!!r?.listen_host&&!['0.0.0.0','::'].includes(r.listen_host);
+  };
+  target.oninput();
   form.querySelectorAll('details').forEach(d=>d.open=false);
   form.scrollTop=0;
   document.getElementById('forward-id').value = r ? r.id : '';
@@ -1582,7 +1629,7 @@ async function forwardWrite(path, method, body) {
   const res = await fetch('/api/port-forwards'+path, {method, headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   if (!res.ok) {
     const reason = await res.json().catch(()=>({}));
-    const messages = {400:'请检查协议、IP、端口及系统转发开关',401:'登录已过期，请重新登录',403:'请求来源校验失败',404:'规则或接口不存在，请刷新',409:'端口已占用或与面板、节点、已有转发冲突',500:'转发规则应用失败，请检查 nftables'};
+    const messages = {400:'请检查目标域名、地址族、端口及系统转发开关',401:'登录已过期，请重新登录',403:'请求来源校验失败',404:'规则或接口不存在，请刷新',409:'端口已占用或与面板、节点、已有转发冲突',500:'转发规则应用失败，请检查 nftables'};
     throw Error(((res.status===400 && reason.error) || messages[res.status] || reason.error || '请求失败')+'（HTTP '+res.status+'）');
   }
 }
@@ -1604,7 +1651,7 @@ function bindForwarding() {
     e.preventDefault();const btn=form.querySelector('[type=submit]');if(btn.disabled)return;
     const read=k=>document.getElementById('forward-'+k).value.trim();
     const id=read('id'), prev=forwarding.rows.find(x=>String(x.id)===id), host=read('target-host');
-    const bind=prev && !['0.0.0.0','::'].includes(prev.listen_host) ? prev.listen_host : host.includes(':') ? '::' : '0.0.0.0';
+    const bind=prev && !['0.0.0.0','::'].includes(prev.listen_host) ? prev.listen_host : host.includes(':') ? '::' : /^[0-9.]+$/.test(host) ? '0.0.0.0' : read('family');
     const policy={mode:read('mode'),cidrs:read('cidrs').split(/[\s,，]+/).filter(Boolean),provinces:Array.from(form.querySelectorAll('#forward-provinces input:checked'),x=>x.value),max_ips:Number(read('max')),up_mbps:Number(read('up')),down_mbps:Number(read('down'))};
     const body={name:read('name'),policy,protocol:read('protocol'),listen_host:bind,listen_port:Number(read('listen-port')),target_host:host,target_port:Number(read('target-port'))};
     error.textContent='';btn.disabled=true;

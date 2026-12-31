@@ -1,0 +1,24 @@
+name: Documentation
+on:
+  push:
+    branches: [main]
+    paths: ['**/*.md', 'docs/**']
+  pull_request:
+    paths: ['**/*.md', 'docs/**']
+permissions:
+  contents: read
+jobs:
+  local-links:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - run: |
+          python3 - <<'PY'
+          import pathlib, re, urllib.parse
+          for p in [pathlib.Path('README.md'), *pathlib.Path('docs').rglob('*.md')]:
+              for ref in re.findall(r'\]\(([^)]+)\)',p.read_text()):
+                  u=urllib.parse.urlsplit(ref)
+                  if not u.scheme and u.path and not (p.parent/urllib.parse.unquote(u.path)).exists():
+                      raise SystemExit(f'Broken local link in {p}: {ref}')
+          PY

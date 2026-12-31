@@ -144,6 +144,8 @@ func Serve() int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	dnsDone := make(chan struct{})
+	go func() { defer close(dnsDone); forwardStore.RunDNS(ctx) }()
 	meterDone := make(chan struct{})
 	go func() { defer close(meterDone); forwardStore.RunMeter(ctx) }()
 
@@ -220,6 +222,7 @@ func Serve() int {
 		exitCode = 1
 	}
 	reload("", nil)
+	<-dnsDone
 	<-meterDone
 	if notifierDone != nil {
 		notifyCancel()
