@@ -117,3 +117,55 @@ func TestDomainTimeoutAndIPv6(t *testing.T) {
 		t.Fatal(err, a.script)
 	}
 }
+
+func TestRefreshSharedTargets(t *testing.T) {
+	ctx := t.Context()
+	a := &capApply{}
+	s, e := New(dbForTest(t), a)
+	if e != nil {
+		t.Fatal(e)
+	}
+	next := "192.0.2.1"
+	fail := false
+	s.lookup = func(_ context.Context, network, h string) ([]netip.Addr, error) {
+		if fail && h == "b.test" {
+			return nil, errors.New("offline")
+		}
+		return []netip.Addr{netip.MustParseAddr(next)}, nil
+	}
+	for i, h := range []string{"a.test", "a.test", "b.test", "192.0.2.10"} {
+		r := recoveryRule()
+		r.ListenPort += i
+		r.TargetIP = h
+		if _, e = s.Create(ctx, r); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if s.RefreshRuleDNS(ctx, 4) == nil {
+		t.Fatal("literal IP refresh")
+	}
+	if !errors.Is(s.RefreshRuleDNS(ctx, 999), ErrNotFound) {
+		t.Fatal("missing id")
+	}
+	before := a.n
+	next = "192.0.2.2"
+	fail = true
+	if e = s.RefreshRuleDNS(ctx, 1); e != nil {
+		t.Fatal(e)
+	}
+	rows := s.Snapshot().Rules
+	if rows[0].ResolvedIP != next || rows[1].ResolvedIP != next || rows[2].ResolvedIP != "192.0.2.1" || a.n != before+1 {
+		t.Fatal(rows)
+	}
+	if e = s.RefreshRuleDNS(ctx, 1); e != nil || a.n != before+1 {
+		t.Fatal(e, a.n)
+	}
+	next = "192.0.2.3"
+	if s.pollDNS(ctx, 0) == nil {
+		t.Fatal("missing retry signal")
+	}
+	rows = s.Snapshot().Rules
+	if rows[0].ResolvedIP != next || rows[2].ResolvedIP != "192.0.2.1" || !s.Ready() {
+		t.Fatal(rows)
+	}
+}

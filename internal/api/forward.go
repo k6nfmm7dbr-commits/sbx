@@ -112,6 +112,14 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 		s.sendJSON(w, r, 400, map[string]string{"error": "invalid id"})
 		return
 	}
+	if len(parts) == 2 && parts[1] == "refresh-dns" && r.Method == http.MethodPost {
+		if e = s.forward.RefreshRuleDNS(r.Context(), id); e != nil {
+			s.forwardError(w, r, e)
+			return
+		}
+		s.sendJSON(w, r, 200, map[string]bool{"ok": true})
+		return
+	}
 	if len(parts) == 2 && parts[1] == "toggle" && r.Method == http.MethodPost {
 		var x struct {
 			Enabled *bool `json:"enabled"`

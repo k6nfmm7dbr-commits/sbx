@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -184,28 +185,140 @@ func (s *Store) refresh(ctx context.Context, force bool) error {
 	return nil
 }
 
-func (s *Store) RunDNS(ctx context.Context) {
-	s.runDNS(ctx, 5*time.Second)
+const dnsInterval = 5 * time.Second
+const dnsRetry = 2 * time.Second
+
+// RefreshRuleDNS reuses the same answer for every rule sharing a host and family.
+func (s *Store) RefreshRuleDNS(ctx context.Context, id int64) error {
+	if id <= 0 {
+		return ErrInvalid
+	}
+	return s.pollDNS(ctx, id)
 }
+func (s *Store) pollDNS(ctx context.Context, id int64) error {
+	version := s.dns.Load()
+	view := s.view.Load()
+	if view.Syncing {
+		return ErrConflict
+	}
+	keys := map[dnsKey]Rule{}
+	found := id == 0
+	for _, r := range view.Rules {
+		if id != 0 && r.ID != id {
+			continue
+		}
+		found = true
+		if !r.Enabled || r.PolicyInvalid || net.ParseIP(r.TargetIP) != nil {
+			continue
+		}
+		keys[r.dnsKey()] = r
+	}
+	if !found {
+		return ErrNotFound
+	}
+	if len(keys) == 0 {
+		if id != 0 {
+			return fmt.Errorf("%w: 请选择启用中的域名规则", ErrInvalid)
+		}
+		return nil
+	}
+	if !s.Ready() {
+		return s.RefreshDNS(ctx)
+	}
+	if version == nil {
+		return s.RefreshDNS(ctx)
+	}
+	old := *version
+	next := maps.Clone(old)
+	// A timeout on one host must not discard another host's new address.
+	batch, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var first error
+	jobs := make(chan Rule, len(keys))
+	for _, r := range keys {
+		jobs <- r
+	}
+	close(jobs)
+	for i := 0; i < min(8, len(keys)); i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for r := range jobs {
+				resolved, e := s.resolve(batch, []Rule{r}, old, true)
+				mu.Lock()
+				if e != nil {
+					if first == nil {
+						first = e
+					}
+				} else {
+					maps.Copy(next, resolved)
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if maps.Equal(old, next) {
+		return first
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dns.Load() != version || !s.Ready() || s.syncing != 0 {
+		return ErrConflict
+	}
+	s.beginSync()
+	var committed []Rule
+	defer func() { s.endSync(committed) }()
+	if s.active && s.meter != nil {
+		if err := s.capture(ctx); err != nil {
+			s.samplingOK = false
+		}
+	}
+	if err := s.applyRules(ctx, view.Rules, next); err != nil {
+		s.unavailable.Store(true)
+		return err
+	}
+	s.dns.Store(&next)
+	committed = view.Rules
+	return first
+}
+func (s *Store) RunDNS(ctx context.Context) { s.runDNS(ctx, dnsRetry) }
 func (s *Store) runDNS(ctx context.Context, retryInterval time.Duration) {
-	ticker := time.NewTicker(time.Minute)
-	defer ticker.Stop()
-	retry := time.NewTicker(retryInterval)
-	defer retry.Stop()
+	delay := dnsInterval
+	if !s.Ready() {
+		delay = retryInterval
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	var lastWarn time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-retry.C:
+		case <-timer.C:
+			var err error
 			if !s.Ready() {
-				if err := s.RefreshDNS(ctx); err != nil && ctx.Err() == nil {
-					slog.Warn("转发规则重放失败", "err", err)
+				err = s.RefreshDNS(ctx)
+			} else {
+				err = s.pollDNS(ctx, 0)
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			delay = dnsInterval
+			if err != nil || !s.Ready() {
+				delay = retryInterval
+				if time.Since(lastWarn) >= time.Minute {
+					slog.Warn("转发地址刷新未完全成功，将重试", "err", err)
+					lastWarn = time.Now()
 				}
 			}
-		case <-ticker.C:
-			if err := s.RefreshDNS(ctx); err != nil && ctx.Err() == nil {
-				slog.Warn("转发地址刷新失败，保留原规则", "err", err)
-			}
+			timer.Reset(delay)
 		}
 	}
 }

@@ -655,7 +655,7 @@ async function slowPolling() {
 }
 
 (async () => {
-  for (const test of [forwardSave, forwardAdvanced, forwardTrend, homePolling, slowPolling, shareDrawer, shareDownload, dailyTable, historyCalendar, statisticalDay, policyNumbers, nodeOutboundDNS, staleNodeEditorSave, onlineIPDrawer, connectionCountStatus]) {
+  for (const test of [manualDNS, forwardSave, forwardAdvanced, forwardTrend, homePolling, slowPolling, shareDrawer, shareDownload, dailyTable, historyCalendar, statisticalDay, policyNumbers, nodeOutboundDNS, staleNodeEditorSave, onlineIPDrawer, connectionCountStatus]) {
     await test();
     console.log('✓ ' + test.name);
   }
@@ -758,4 +758,12 @@ async function historyCalendar(){
     assert.equal(h.byPath('/api/daily').at(-1).u.searchParams.get('before'),'2025-12-01');
     assert.ok(h.byPath('/api/daily').every(r=>r.u.searchParams.get('limit')==='31'));
   }finally{h.window.close();}
+}
+
+async function manualDNS(){
+ let ip='192.0.2.1';const base='/api/port-forwards';
+ const h=panel('forwarding',(u,o)=>{
+ if(u.pathname===base+'/1/refresh-dns'){assert.equal(o.method,'POST');ip='192.0.2.2';return reply({ok:true});}
+ if(u.pathname===base)return reply({rules:['relay.example','192.0.2.8'].map((target_host,i)=>({id:i+1,target_host,listen_host:'0.0.0.0',listen_port:4000+i,target_port:443,protocol:'tcp',enabled:true,resolved_ip:i?'':ip})),online:{}});
+ });try{await tick();const box=h.el('forward-list');assert.equal(box.querySelectorAll('.refresh-dns').length,1);h.query('.forward-row summary').click();h.query('.refresh-dns').click();await tick();await tick();assert.ok(h.query('.forward-row details').open);assert.match(h.query('.forward-dns').textContent,/当前解析 IP192.0.2.2/)}finally{h.window.close()}
 }

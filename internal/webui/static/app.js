@@ -1583,15 +1583,17 @@ async function forwardLoad(){
       const limits=[p.max_ips && `最多 ${p.max_ips} IP`,p.up_mbps && `↑ ${p.up_mbps} Mbps`,p.down_mbps && `↓ ${p.down_mbps} Mbps`,{allowlist:'允许名单',denylist:'禁止名单'}[p.mode],p.provinces?.length && '省份限制'].filter(Boolean).join(' · ');
       return `<article class="forward-row" data-forward-id="${esc(id)}">
         <div class="forward-route"><strong>${esc(forwardTitle(r))}</strong> <span class="protocol-badge ${r.protocol==='udp'?'udp':'tcp'}">${esc((r.protocol||'tcp').toUpperCase())}</span>
-        <div class="endpoints"><div><small>监听端口</small><b>${esc(r.listen_port)}</b><small>${esc(forwardingAddress(r.listen_host))}</small></div><span class="forward-arrow">→</span><div><small>目标地址</small><b>${esc(r.target_host)}</b>${r.resolved_ip?`<small>${esc(r.resolved_ip)}</small>`:''}<small>端口 ${esc(r.target_port)}</small></div></div></div>
+        <div class="endpoints"><div><small>监听端口</small><b>${esc(r.listen_port)}</b><small>${esc(forwardingAddress(r.listen_host))}</small></div><span class="forward-arrow">→</span><div><small>目标地址</small><b>${esc(r.target_host)}</b><small>端口 ${esc(r.target_port)}</small></div></div></div>
         ${limits?`<p class="hint">${esc(limits)}</p>`:''}
         ${s?`<div class="forward-stats">${stats}</div><div class="forward-rate"><span class="up">↑ ${fmtRate(s.rate_up)}</span> <span class="down">↓ ${fmtRate(s.rate_down)}</span></div>`:'<p class="hint">流量统计不可用</p>'}
-        ${ips?`<details ${expanded.has(String(id))?'open':''}><summary>在线 IP · ${ips.length}　连接 · ${ips.reduce((n,x)=>n+x.tcp+x.udp,0)}</summary>${ips.map(x=>`<div class="forward-peer">${esc(x.ip)} ${esc(x.province)}<small>TCP ${esc(x.tcp)} · UDP ${esc(x.udp)}</small></div>`).join('')||'暂无连接'}</details>`:'<p class="hint">在线 IP 不可用</p>'}
+        <details ${expanded.has(String(id))?'open':''}><summary>${ips?`在线 IP · ${ips.length}　连接 · ${ips.reduce((n,x)=>n+x.tcp+x.udp,0)}`:'查看详情'}</summary>
+        ${on&&!r.policy_invalid&&r.target_host&&!r.target_host.includes(':')&&!/^[0-9.]+$/.test(r.target_host)?`<div class="forward-dns"><span>当前解析 IP</span><b>${esc(r.resolved_ip||'暂不可用')}</b><button class="refresh-dns" type="button" aria-label="刷新解析" ${v.syncing?'disabled':''}>↻</button></div>`:''}
+        ${ips?ips.map(x=>`<div class="forward-peer">${esc(x.ip)} ${esc(x.province)}<small>TCP ${esc(x.tcp)} · UDP ${esc(x.udp)}</small></div>`).join('')||'暂无连接':v.syncing?'同步中':'在线 IP 不可用'}</details>
         <div class="forward-actions"><label class="switch-row compact"><span class="status-text">${status}</span><input class="sw-input forward-toggle" ${r.policy_invalid||v.syncing?'disabled':''} type="checkbox" ${on?'checked':''} aria-label="启停规则"><span class="sw"></span></label><button class="btn ghost forward-edit">编辑</button><button class="btn ghost danger forward-delete">删除</button></div></article>`;
     }).join('');
   }catch(e){if(seq===forwarding.seq)forwardField('list').textContent='加载失败：'+e.message;}
 }
-setInterval(()=>{if(activeView==='forwarding'&&!document.hidden&&!forwardField('modal-mask').classList.contains('show')&&!typedConfirmResolve&&!forwardField('list').contains(document.activeElement))forwardLoad();},10000);
+setInterval(()=>{if(activeView==='forwarding'&&!document.hidden&&!forwardField('modal-mask').classList.contains('show')&&!typedConfirmResolve&&!forwardField('list').contains(document.activeElement))forwardLoad();},5000);
 function forwardOpen(r) {
   const form = document.getElementById('forward-form');
   form.reset();
@@ -1664,7 +1666,13 @@ function bindForwarding() {
     const id=row.dataset.forwardId,rule=forwarding.rows.find(x=>String(x.id)===id);
     if(e.target.closest('.forward-edit'))return forwardOpen(rule);
     try{
-    if(e.target.closest('.forward-delete')){
+    const refresh=e.target.closest('.refresh-dns');
+    if(refresh){
+      if(refresh.disabled)return;
+      refresh.disabled=true;refresh.textContent='…';
+      try{await forwardWrite('/'+id+'/refresh-dns','POST',{});toast('已重新查询域名');}
+      finally{refresh.disabled=false;refresh.textContent='↻';}
+    }else if(e.target.closest('.forward-delete')){
       const phrase='删除规则';
       if(!await typedConfirm({title:phrase,phrase,okText:phrase,body:`<p>${esc(forwardTitle(rule))} · ${esc(rule.listen_port)}</p><p>该规则将被删除。此操作无法撤销。</p>`}))return;
       await forwardWrite('/'+id,'DELETE');
