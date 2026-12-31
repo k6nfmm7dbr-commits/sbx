@@ -39,7 +39,7 @@ func TestDailyScopeValidation(t *testing.T) {
 func TestDailyHistoryBoundsAndTotals(t *testing.T) {
 	ts, db, _ := newTestServer(t, "", &fakeSource{backend: "nft"}, "")
 	_, err := db.Exec(`WITH RECURSIVE dates(d) AS (
- VALUES('2024-01-01') UNION ALL SELECT date(d,'+1 day') FROM dates WHERE d<'2024-12-31'
+ VALUES('2023-12-01') UNION ALL SELECT date(d,'+1 day') FROM dates WHERE d<'2024-12-31'
  ) INSERT INTO daily(day,scope,rx,tx,rx_pkts,tx_pkts)
  SELECT d,'node:1',1,2,3,4 FROM dates UNION ALL
  SELECT d,'node:2',5,6,7,8 FROM dates UNION ALL
@@ -48,7 +48,7 @@ func TestDailyHistoryBoundsAndTotals(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for days, want := range map[string]int{"": 30, "0": 366, "1": 1, "365": 365, "366": 366, "-1": -1} {
+	for days, want := range map[string]int{"": 30, "0": 397, "100000": 366, "367": 366, "1": 1, "365": 365, "366": 366, "-1": -1} {
 		resp := doReq(t, ts, http.MethodGet, "/api/daily?days="+days, nil)
 		raw := body(t, resp)
 		if want < 0 {

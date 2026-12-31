@@ -255,3 +255,25 @@ func TestLoginCapacityAllBanned(t *testing.T) {
 		t.Fatal("expired bans not reclaimed between periodic GC runs")
 	}
 }
+
+func TestLoginCapacityDoesNotEvictRepeatedFailures(t *testing.T) {
+	resetLoginFails()
+	t.Cleanup(resetLoginFails)
+	now := time.Unix(300, 0)
+	for i := 0; i < loginFailMaxLen; i++ {
+		for j := 0; j < 2; j++ {
+			loginRecordFail(itoa(i), now)
+		}
+	}
+	if !loginRecordFail("new", now) || loginFails["0"] == nil || loginFails["0"].count != 2 {
+		t.Fatal("capacity erased repeated failures")
+	}
+	for i := 3; i <= loginFailBurst; i++ {
+		if loginRecordFail("0", now) != (i == loginFailBurst) {
+			t.Fatal(i)
+		}
+	}
+	if loginRecordFail("new", now.Add(loginFailWindow+time.Second)) {
+		t.Fatal("expired entries not reclaimed")
+	}
+}

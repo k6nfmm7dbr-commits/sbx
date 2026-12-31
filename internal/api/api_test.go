@@ -301,7 +301,7 @@ func TestAPIEndpoints(t *testing.T) {
 		t.Error("days 非法应 400")
 	}
 	if r := doReq(t, ts, http.MethodGet, "/api/daily?days=100000&scope=node%3A1", nil); r.StatusCode != 200 {
-		t.Error("scope+超大 days 应钳制到 365 并成功")
+		t.Error("scope+超大 days 应钳制到 366 并成功")
 	}
 	// 未知 API → 404 JSON；未知路径 → 404 文本
 	r := doReq(t, ts, http.MethodGet, "/api/nope", nil)

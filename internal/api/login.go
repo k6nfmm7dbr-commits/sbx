@@ -80,11 +80,8 @@ func loginRecordFail(key string, now time.Time) bool {
 		if len(loginFails) >= loginFailMaxLen {
 			e := loginOrder.single.Back()
 			if e == nil {
-				e = loginOrder.protected.Back()
-				// 不淘汰已封禁来源；极端饱和时仍对错误凭据返回 429。
-				if e == nil {
-					return true
-				}
+				// Active repeated failures must not lose their counters under pressure.
+				return true
 			}
 			loginOrder.remove(e)
 			delete(loginFails, e.Value.(string))

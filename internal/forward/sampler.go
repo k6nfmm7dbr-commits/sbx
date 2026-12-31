@@ -24,17 +24,7 @@ func (s *Store) ConfigureMeter(loc *time.Location) error {
 	return nil
 }
 func (s *Store) Summary() map[int64]Stats {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.samplingOK || s.meter == nil {
-		return nil
-	}
-	// Also refresh the day boundary when no rule is running.
-	stats, err := s.meter.Stats(context.Background())
-	if err != nil {
-		return nil
-	}
-	return stats
+	return s.view.Load().summary()
 }
 func (s *Store) History(ctx context.Context, id int64) ([]Day, error) {
 	return s.HistoryPage(ctx, id, "", 0)
@@ -212,6 +202,7 @@ func (s *Store) tick(ctx context.Context) {
 	if s.meter == nil || (!s.active && !s.meter.pending) {
 		return
 	}
+	defer s.publish(nil)
 	err := s.capture(ctx)
 	if err != nil {
 		s.samplingOK = false

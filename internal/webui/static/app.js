@@ -1573,10 +1573,10 @@ async function forwardLoad(){
     Object.assign(forwarding,{ip4:v.public_ipv4,ip6:v.public_ipv6,rows:v.rules||v.port_forwards||[],provinces:v.provinces||[]});
     const box=forwardField('list');
     const expanded=new Set(Array.from(box.querySelectorAll('details[open]'),d=>d.closest('article').dataset.forwardId));
-    if(!forwarding.rows.length){box.innerHTML=v.applied===false?'转发规则同步失败，内核状态待核对':'<div class="empty-state">暂无转发规则<br><small>添加一条规则开始转发</small></div>';return;}
+    if(!forwarding.rows.length){box.innerHTML=v.syncing?'转发规则同步中…':v.applied===false?'转发规则同步失败，内核状态待核对':'<div class="empty-state">暂无转发规则<br><small>添加一条规则开始转发</small></div>';return;}
     box.innerHTML=forwarding.rows.map(r=>{
       const id=r.id,s=v.stats?.[id],ips=v.online && (v.online[id]||[]),on=r.enabled!==false,p=r.policy||{};
-      const status=r.policy_invalid?'策略损坏 · 已隔离':v.applied===false?'同步失败':!on?'已停用':'已启用';
+      const status=r.policy_invalid?'策略损坏 · 已隔离':v.syncing?'同步中':v.applied===false?'同步失败':!on?'已停用':'已启用';
       const stats=s?['today','yesterday','total'].map((key,i)=>{
         const d=s[key];return `<span>${['今日','昨日','累计'][i]}<b>${d?fmtBytes(d.up+d.down):'—'}</b></span>`;
       }).join(''):'';
@@ -1587,7 +1587,7 @@ async function forwardLoad(){
         ${limits?`<p class="hint">${esc(limits)}</p>`:''}
         ${s?`<div class="forward-stats">${stats}</div><div class="forward-rate"><span class="up">↑ ${fmtRate(s.rate_up)}</span> <span class="down">↓ ${fmtRate(s.rate_down)}</span></div>`:'<p class="hint">流量统计不可用</p>'}
         ${ips?`<details ${expanded.has(String(id))?'open':''}><summary>在线 IP · ${ips.length}　连接 · ${ips.reduce((n,x)=>n+x.tcp+x.udp,0)}</summary>${ips.map(x=>`<div class="forward-peer">${esc(x.ip)} ${esc(x.province)}<small>TCP ${esc(x.tcp)} · UDP ${esc(x.udp)}</small></div>`).join('')||'暂无连接'}</details>`:'<p class="hint">在线 IP 不可用</p>'}
-        <div class="forward-actions"><label class="switch-row compact"><span class="status-text">${status}</span><input class="sw-input forward-toggle" ${r.policy_invalid?'disabled':''} type="checkbox" ${on?'checked':''} aria-label="启停规则"><span class="sw"></span></label><button class="btn ghost forward-edit">编辑</button><button class="btn ghost danger forward-delete">删除</button></div></article>`;
+        <div class="forward-actions"><label class="switch-row compact"><span class="status-text">${status}</span><input class="sw-input forward-toggle" ${r.policy_invalid||v.syncing?'disabled':''} type="checkbox" ${on?'checked':''} aria-label="启停规则"><span class="sw"></span></label><button class="btn ghost forward-edit">编辑</button><button class="btn ghost danger forward-delete">删除</button></div></article>`;
     }).join('');
   }catch(e){if(seq===forwarding.seq)forwardField('list').textContent='加载失败：'+e.message;}
 }

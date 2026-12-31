@@ -123,3 +123,50 @@ func TestKeepConcurrentSample(t *testing.T) {
 		t.Fatal(count, err)
 	}
 }
+
+func TestDailyDomainAdmission(t *testing.T) {
+	db, err := database.Open(filepath.Join(t.TempDir(), "traffic.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const day = "2026-12-31"
+	if _, err = db.Exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO domain_daily(day,scope,domain) SELECT ?,'node:1',printf('name%d.test',i) FROM n`, maxDailyDomains-1, day); err != nil {
+		t.Fatal(err)
+	}
+	write := func(date string, commit bool, ds ...domainDelta) {
+		t.Helper()
+		tx, e := db.Begin()
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer tx.Rollback()
+		if e = applyDomainDeltas(t.Context(), tx, date, ds); e != nil {
+			t.Fatal(e)
+		}
+		if commit {
+			if e = tx.Commit(); e != nil {
+				t.Fatal(e)
+			}
+		}
+	}
+	d := func(name string) domainDelta {
+		return domainDelta{scope: "node:1", domain: name, rx: 3, tx: 4, hits: 1}
+	}
+	write(day, false, d("rolledback.test"))
+	other := d("other.test")
+	other.scope = "node:2"
+	write(day, true, d("last.test"), d("extra1.test"), d("extra2.test"), other)
+	write(day, true, d("last.test"), d("extra3.test"), d("name1.test"))
+	write("2027-01-01", true, d("extra1.test"))
+	var count, rx, tx, hits int
+	if e := db.QueryRow(`SELECT count(*),sum(rx),sum(tx),sum(hits) FROM domain_daily WHERE day=? AND scope='node:1'`, day).Scan(&count, &rx, &tx, &hits); e != nil || count != 5001 || rx != 18 || tx != 24 || hits != 6 {
+		t.Fatal(e, count, rx, tx, hits)
+	}
+	for name, want := range map[string]int{otherDomain: 3, "last.test": 2, "name1.test": 1, "other.test": 1, "extra1.test": 1, "rolledback.test": 0} {
+		var n int
+		if e := db.QueryRow(`SELECT coalesce(sum(hits),0) FROM domain_daily WHERE domain=?`, name).Scan(&n); e != nil || n != want {
+			t.Fatal(name, n, e)
+		}
+	}
+}

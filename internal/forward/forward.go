@@ -51,6 +51,8 @@ func (f NftApplyFunc) Apply(ctx context.Context, rules []Rule) error {
 }
 
 type Store struct {
+	view        atomic.Pointer[Snapshot]
+	syncing     int
 	dns         atomic.Pointer[answers]
 	lookup      func(context.Context, string, string) ([]netip.Addr, error)
 	meter       *Meter
@@ -90,6 +92,11 @@ func New(db *sql.DB, apply Applier) (*Store, error) {
 		return nil, e
 	}
 	s.unavailable.Store(exists)
+	rs, e := list(context.Background(), db)
+	if e != nil {
+		return nil, e
+	}
+	s.publish(rs)
 	return s, nil
 }
 func Validate(r Rule) error {
@@ -119,16 +126,10 @@ type reader interface {
 }
 
 func (s *Store) List(ctx context.Context) ([]Rule, error) {
-	rs, err := list(ctx, s.db)
-	m := s.currentDNS()
-	for i, r := range rs {
-		if r.PolicyInvalid {
-			rs[i].Enabled = false
-		} else if r.Enabled {
-			rs[i].ResolvedIP = m[r.dnsKey()]
-		}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	return rs, err
+	return copyRules(s.view.Load().Rules), nil
 }
 func list(ctx context.Context, q reader) ([]Rule, error) {
 	rows, e := q.QueryContext(ctx, `SELECT id,name,protocol,listen_ip,listen_port,target_ip,target_port,enabled,coalesce(policy,'null') FROM sbx_forward ORDER BY id`)
@@ -256,6 +257,9 @@ func (s *Store) change(ctx context.Context, idHint int64, edit *Rule, on bool, q
 	if version != s.dns.Load() {
 		return 0, fmt.Errorf("%w: 规则已变化，请重试", ErrConflict)
 	}
+	var committed []Rule
+	s.beginSync()
+	defer func() { s.endSync(committed) }()
 	if s.active && s.meter != nil {
 		if e := s.capture(ctx); e != nil {
 			s.samplingOK = false
@@ -352,12 +356,14 @@ func (s *Store) change(ctx context.Context, idHint int64, edit *Rule, on bool, q
 			_, err = tx.ExecContext(rc, clearPending)
 		}
 		if err == nil {
+			committed = old
 			s.dns.Store(&previous)
 			s.unavailable.Store(false)
 		}
 		return 0, errors.Join(e, err)
 	}
 	finished = true
+	committed = rs
 	s.dns.Store(&next)
 	s.unavailable.Store(false)
 	return id, nil

@@ -70,24 +70,24 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 	if p == "" {
 		switch r.Method {
 		case http.MethodGet:
-			rows, e := s.forward.List(r.Context())
-			if e != nil {
-				s.sendJSON(w, r, 500, map[string]string{"error": "读取转发规则失败"})
-				return
-			}
+			view := s.forward.Snapshot()
+			rows := view.Rules
 			if r.URL.Query().Get("view") == "selector" {
-				s.sendJSON(w, r, 200, map[string]any{"rules": rows})
+				s.sendJSON(w, r, 200, map[string]any{"rules": rows, "syncing": view.Syncing, "applied": view.Applied})
 				return
 			}
-			stats := s.forward.Summary()
-			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-			defer cancel()
-			online, err := forward.CachedOnline(ctx, rows)
-			if err != nil {
-				online = nil
+			stats := view.Stats
+			var online map[int64][]forward.OnlineIP
+			onlineOK := false
+			if view.Applied {
+				ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+				defer cancel()
+				if ips, err := forward.CachedOnline(ctx, rows); err == nil {
+					online, onlineOK = ips, true
+				}
 			}
 			state := nodes.LoadState(nodes.NewStore().StatePath())
-			s.sendJSON(w, r, 200, map[string]any{"rules": rows, "stats": stats, "online": online, "online_ok": err == nil, "provinces": geo.Names(), "applied": s.forward.Ready(), "public_ipv4": forwardIP(state["host"], false), "public_ipv6": forwardIP(state["host6"], true)})
+			s.sendJSON(w, r, 200, map[string]any{"rules": rows, "stats": stats, "online": online, "online_ok": onlineOK, "provinces": geo.Names(), "applied": view.Applied, "syncing": view.Syncing, "public_ipv4": forwardIP(state["host"], false), "public_ipv6": forwardIP(state["host6"], true)})
 		case http.MethodPost:
 			var x forward.Rule
 			if json.NewDecoder(r.Body).Decode(&x) != nil {

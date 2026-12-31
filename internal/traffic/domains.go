@@ -10,6 +10,8 @@ import (
 )
 
 const (
+	maxDailyDomains = 5000
+	otherDomain     = "(其它域名)"
 	// unknownDomain 表示客户端没有把域名交给服务端（只有 IP 可看）。
 	unknownDomain = "(未知域名)"
 	// maxDomainLen 限制单个域名的存储长度，防御异常超长 host。
@@ -196,18 +198,62 @@ func applyDomainDeltas(ctx context.Context, tx *sql.Tx, day string, deltas []dom
 	if len(deltas) == 0 {
 		return nil
 	}
-	stmt, err := tx.PrepareContext(ctx, `
-INSERT INTO domain_daily(day, scope, domain, rx, tx, hits) VALUES(?,?,?,?,?,?)
-ON CONFLICT(day, scope, domain) DO UPDATE SET
-    rx   = rx   + excluded.rx,
-    tx   = tx   + excluded.tx,
-    hits = hits + excluded.hits`)
+	// Existing names (including old installations with >5000 names) always
+	// keep their own counters. Only unseen names consume an admission slot.
+	update, err := tx.PrepareContext(ctx, `UPDATE domain_daily SET rx=rx+?,tx=tx+?,hits=hits+? WHERE day=? AND scope=? AND domain=?`)
 	if err != nil {
 		return err
 	}
-	defer stmt.Close()
+	defer update.Close()
+	insert, err := tx.PrepareContext(ctx, `INSERT INTO domain_daily(day,scope,domain,rx,tx,hits) VALUES(?,?,?,?,?,?) ON CONFLICT(day,scope,domain) DO UPDATE SET rx=rx+excluded.rx,tx=tx+excluded.tx,hits=hits+excluded.hits`)
+	if err != nil {
+		return err
+	}
+	defer insert.Close()
+	remaining := map[string]int{}
+	overflow := map[string]domainDelta{}
 	for _, d := range deltas {
-		if _, err := stmt.ExecContext(ctx, day, d.scope, d.domain, d.rx, d.tx, d.hits); err != nil {
+		if d.domain == unknownDomain || d.domain == otherDomain {
+			if _, err = insert.ExecContext(ctx, day, d.scope, d.domain, d.rx, d.tx, d.hits); err != nil {
+				return err
+			}
+			continue
+		}
+		result, e := update.ExecContext(ctx, d.rx, d.tx, d.hits, day, d.scope, d.domain)
+		if e != nil {
+			return e
+		}
+		n, e := result.RowsAffected()
+		if e != nil {
+			return e
+		}
+		if n > 0 {
+			continue
+		}
+		left, known := remaining[d.scope]
+		if !known {
+			var count int
+			if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM domain_daily WHERE day=? AND scope=? AND domain NOT IN (?,?) LIMIT ?)`, day, d.scope, unknownDomain, otherDomain, maxDailyDomains).Scan(&count); err != nil {
+				return err
+			}
+			left = maxDailyDomains - count
+			remaining[d.scope] = left
+		}
+		if left <= 0 {
+			v := overflow[d.scope]
+			v.rx += d.rx
+			v.tx += d.tx
+			v.hits += d.hits
+			overflow[d.scope] = v
+			continue
+		}
+		if _, err = insert.ExecContext(ctx, day, d.scope, d.domain, d.rx, d.tx, d.hits); err != nil {
+			return err
+		}
+		remaining[d.scope]--
+	}
+	for scope, d := range overflow {
+		if _, err = insert.ExecContext(ctx, day, scope, otherDomain, d.rx, d.tx, d.hits); err != nil {
 			return err
 		}
 	}

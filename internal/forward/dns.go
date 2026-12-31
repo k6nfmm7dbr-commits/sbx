@@ -104,12 +104,22 @@ func numeric(r Rule) (Rule, error) {
 // RefreshDNS is safe to call periodically even after an unsuccessful Restore.
 func (s *Store) RefreshDNS(ctx context.Context) error { return s.refresh(ctx, false) }
 func (s *Store) refresh(ctx context.Context, force bool) error {
+	var committed []Rule
 	version := s.dns.Load()
+	resolving := true
 	if force {
 		s.mu.Lock()
 		version = s.dns.Load()
 		s.unavailable.Store(true)
+		s.beginSync()
 		s.mu.Unlock()
+		defer func() {
+			if resolving {
+				s.mu.Lock()
+				s.endSync(nil)
+				s.mu.Unlock()
+			}
+		}()
 	}
 	rs, err := list(ctx, s.db)
 	if err != nil {
@@ -139,6 +149,11 @@ func (s *Store) refresh(ctx context.Context, force bool) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	resolving = false
+	if !force {
+		s.beginSync()
+	}
+	defer func() { s.endSync(committed) }()
 	if version != s.dns.Load() {
 		return nil
 	}
@@ -163,6 +178,7 @@ func (s *Store) refresh(ctx context.Context, force bool) error {
 			return err
 		}
 	}
+	committed = rs
 	s.dns.Store(&next)
 	s.unavailable.Store(false)
 	return nil

@@ -220,7 +220,7 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, route string)
 					map[string]string{"error": "invalid literal for int(): " + strconv.Quote(daysRaw)})
 				return
 			}
-			days = n
+			days = min(n, 366) // Normalize before constructing the cache key; zero keeps the all-history contract.
 		}
 		before, limit, err := historyBounds(r.URL.RawQuery)
 		if err != nil || (limit != 0 && daysRaw != "") {
@@ -440,13 +440,14 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	const batchSize = 1000
 	var lastDay, lastScope string
 	batch := make([]exportRow, 0, batchSize)
-	exportBatch := func(offset int) (int, bool) {
+	exported := 0
+	exportBatch := func() (int, bool) {
 		batch = batch[:0]
 		rows, err := tx.QueryContext(r.Context(),
 			"SELECT day,scope,rx,tx,rx_pkts,tx_pkts FROM daily WHERE (day,scope)>(?,?) ORDER BY day,scope LIMIT ?",
 			lastDay, lastScope, batchSize)
 		if err != nil {
-			slog.Warn("CSV 导出查询中断", "error_code", codeExportFailed, "offset", offset, "err", err)
+			slog.Warn("CSV 导出查询中断", "error_code", codeExportFailed, "rows_exported", exported, "err", err)
 			return 0, false
 		}
 		defer rows.Close()
@@ -490,8 +491,9 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		}
 		return n, true
 	}
-	for offset := 0; ; offset += batchSize {
-		n, ok := exportBatch(offset)
+	for {
+		n, ok := exportBatch()
+		exported += n
 		if !ok {
 			return
 		}
