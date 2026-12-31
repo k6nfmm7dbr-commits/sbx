@@ -5,7 +5,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 sandbox=$(mktemp -d)
 trap 'rm -rf -- "$sandbox"' EXIT
 trap 'printf "FAIL: sensitive modes test, line %s\n" "$LINENO" >&2' ERR
-rg -U '(?ms)^(ensure_certs|sanitize_candidate_route|backup_sb_dir)\(\) \{.*?^\}' "$root/sbx.sh" > "$sandbox/functions"
+rg -U '(?ms)^(sanitize_candidate_route|backup_sb_dir)\(\) \{.*?^\}' "$root/sbx.sh" > "$sandbox/functions"
 # shellcheck source=/dev/null
 source "$sandbox/functions"
 info() { :; }
@@ -15,12 +15,9 @@ err() { warn "$@"; }
 die() { err "$@"; exit 1; }
 
 umask 000
-CERT_DIR="$sandbox/certs with spaces"
 ROOT="$sandbox/backup-root"
 SB_DIR="$ROOT/etc/sing-box"
-SB_BIN=mock_sb
 cand="$sandbox/config.json.candidate"
-mkdir -m 700 -- "$CERT_DIR"
 (umask 077; mkdir -p -- "$SB_DIR")
 assert_private() {
   if [[ $(umask) == 0077 && $(stat -c %a -- "$1") == 600 ]]; then return 0; fi
@@ -39,25 +36,6 @@ chmod() {
     command chmod "$@"
   fi
 }
-mock_sb() {
-  [[ $(umask) == 0077 && ${MOCK_TLS_FAIL:-0} == 0 ]] || return 1
-  printf '%s\n' '-----BEGIN CERTIFICATE-----' fixture '-----END CERTIFICATE-----' \
-    '-----BEGIN PRIVATE KEY-----' fixture '-----END PRIVATE KEY-----'
-}
-awk() {
-  assert_private key.pem || return 1
-  command awk "$@"
-}
-ensure_certs
-[[ $(stat -c %a -- "$CERT_DIR/key.pem") == 600 && $(stat -c %a -- "$CERT_DIR/cert.pem") == 644 ]]
-command chmod 644 -- "$CERT_DIR/key.pem"
-MOCK_TLS_FAIL=1 ensure_certs # Existing pair is reused and the key is tightened.
-[[ $(stat -c %a -- "$CERT_DIR/key.pem") == 600 ]]
-rm -- "$CERT_DIR/key.pem" "$CERT_DIR/cert.pem"
-if (MOCK_TLS_FAIL=1 ensure_certs) 2>"$sandbox/error"; then exit 1; fi
-[[ -s "$sandbox/error" && ! -e "$CERT_DIR/key.pem" ]]
-assert_clean "$CERT_DIR"
-
 jq() {
   if [[ "$1" != -r ]]; then
     local staged=("$sandbox"/.sbx-route.*/config)

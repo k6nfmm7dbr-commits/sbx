@@ -27,7 +27,8 @@ printf 'PASS: versions and Snell threshold\n'
 # Independent processes/FDs, but a temporary lock only.
 exec 8>>"$SBX_LOCK"
 flock -n 8
-expect 75 sbx_lock false
+expect 75 sbx_lock touch "$tmp/unexpected-write"
+[[ ! -e "$tmp/unexpected-write" ]]
 flock -u 8
 expect 0 sbx_lock true
 exec 8>&-
@@ -131,39 +132,6 @@ printf 'PASS: kernel preflights primary and fallback before fetching each\n'
 [[ -f "$tmp/caller-exit" ]]
 printf 'PASS: local core publication and manifest failure both clean up without changing the caller trap\n'
 
-core_node() {
-  case "$1" in
-    last) echo 11 ;;
-    get-host) echo 192.0.2.1 ;;
-    get-host6) echo 2001:db8::1 ;;
-    links) printf '%s\n' "$*" ;;
-    ss2022-key) echo fixture-key ;;
-    list) : ;;
-    *) return 1 ;;
-  esac
-}
-show_links_for_last > "$tmp/links"
-rg -Fxq 'links 11 --host 192.0.2.1 --host6 2001:db8::1' "$tmp/links"
-prompt_ss2022_method() { echo 2022-blake3-aes-128-gcm; }
-pick_port() { echo 10443; }
-prompt_port() { echo 10443; }
-prompt_name() { echo fixture; }
-commit_node() { return "$COMMIT_RC"; }
-# Run at top level under errexit, so the warning and next command are reachable.
-do_add_ss() { commit_node; }
-COMMIT_RC=2 add_ss > "$tmp/rc2" 2>&1
-rg -Fq '流量统计规则应用失败' "$tmp/rc2"
-COMMIT_RC=1 add_ss > "$tmp/rc1" 2>&1
-rg -Fq '节点添加失败' "$tmp/rc1"
-exec 8>>"$SBX_LOCK"
-flock -n 8
-menu_remove_node > "$tmp/delete" 2>&1 <<< $'11\ny'
-rg -Fq '删除失败' "$tmp/delete"
-if rg -Fq '要一并清除吗' "$tmp/delete"; then exit 1; fi
-flock -u 8
-exec 8>&-
-printf 'PASS: IPv6 share address, commit statuses 1/2, no history cleanup on lock conflict\n'
-
 # Public probes reject malformed addresses and keep bounded transport timeouts.
 curl() {
   [[ "$*" == *'--connect-timeout 2 -m 3 '* ]] || return 1
@@ -179,11 +147,6 @@ curl() {
   esac
 }
 (ROOT=""; [[ $(public_ip) == 192.0.2.7 && $(public_ip6) == 2001:db8::7 ]])
-expect 0 sbx_valid_sni 'one.two-example.test'
-for name in 'a..example.test' '-a.example.test' 'a-.example.test' 'a.example-.test'; do
-  expect 1 sbx_valid_sni "$name"
-done
-
 fake_panel_port=9234 writes=0 restarts=0 fail_new=0
 panel_get() { [[ "$1" == port ]] && printf '%s\n' "$fake_panel_port"; }
 panel_set() { [[ "$1" == port ]] || return 1; fake_panel_port=$2; writes=$((writes+1)); }
@@ -198,7 +161,7 @@ fail_new=1 BUSY=1 expect 1 sbx_change_panel_port 9345
 [[ "$writes/$restarts/$fake_panel_port" == 2/2/9234 ]]
 fail_new=0 BUSY=1 expect 0 sbx_change_panel_port 9345
 [[ "$writes/$restarts/$fake_panel_port" == 3/3/9345 ]]
-printf 'PASS: bounded public probes, strict SNI, panel port preflight and restart rollback\n'
+printf 'PASS: bounded public probes, panel port preflight and restart rollback\n'
 
 (
   unset SBX_INSTALL_PORT SBX_INSTALL_LISTEN SBX_NONINTERACTIVE

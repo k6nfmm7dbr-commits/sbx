@@ -4,7 +4,7 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-export MOCK_TMP="$tmp" MOCK_PIN=v3.0.40
+export MOCK_TMP="$tmp" MOCK_PIN=v3.0.41
 export SBX_ROOT="$tmp/root" SBX_LOCK="$tmp/node.lock" MOCK_FAIL=none
 unset SBX_SCRIPT_SHA256 SBX_UPDATE_SHA256 SBX_RELEASE_TAG SBX_RAW_BASE SBX_GH_PROXY SBX_SB_VERSION SBX_CORE_BIN SBX_SB_BIN SBX_NO_SERVICE
 export PATH="$tmp/bin:$PATH"
@@ -40,8 +40,8 @@ fi
 case "$url" in
   https://api.github.com/repos/k6nfmm7dbr-commits/sbx/releases/latest)
     [[ $MOCK_FAIL != lookup ]] || exit 22
-    echo '{"tag_name":"v3.0.40"}'; exit 0 ;;
-  https://github.com/k6nfmm7dbr-commits/sbx/releases/download/v3.0.40/*|https://mirror.invalid/bin/sbx-core-linux-amd64)
+    echo '{"tag_name":"v3.0.41"}'; exit 0 ;;
+  https://github.com/k6nfmm7dbr-commits/sbx/releases/download/v3.0.41/*|https://mirror.invalid/bin/sbx-core-linux-amd64)
     for ((i=0; i<${#args[@]}; i++)); do
       if [[ ${args[i]} == -o ]]; then cp -- "$MOCK_TMP/artifacts/${url##*/}" "${args[i+1]}"; exit; fi
     done ;;
@@ -128,7 +128,7 @@ set -euo pipefail
 # Fixture identity (old/new differs only in this line).
 new=1
 if [[ "$1" == version ]]; then
-  echo 'sbx-core v3.0.40'
+  echo 'sbx-core v3.0.41'
   exit 0
 fi
 printf 'core %s %s\n' "$new" "$*" >> "$MOCK_TMP/calls"
@@ -256,7 +256,7 @@ cmp "$bin/sbx-core" "$tmp/artifacts/sbx-core-linux-amd64"
 file_is "$app/traffic.db" old-db
 file_is "$app/custom-nodes.json" new-nodes
 [[ $(rg -c '/releases/latest$' "$tmp/calls") == 1 ]]
-[[ $(rg -c "^curl .+/releases/download/v3[.]0[.]40/" "$tmp/calls") == 3 ]]
+[[ $(rg -c "^curl .+/releases/download/v3[.]0[.]41/" "$tmp/calls") == 3 ]]
 [[ $(rg -c '^curl https://mirror.invalid/bin/sbx-core-linux-amd64$' "$tmp/calls") == 1 ]]
 ! rg -q 'service sbx-firewall stop|unexpected rc-update' "$tmp/calls"
 [[ ! -e "$app/.upgrade-transaction" ]]
@@ -359,7 +359,7 @@ SBX_RELEASE_TAG="$MOCK_PIN" run ok
 ! rg -q '/releases/latest$' "$tmp/calls"
 echo 'PASS: duplicate manifest rejected and explicit pin bypasses ref discovery'
 
-# Use the real add_snell kernel block; stop at the ensuing node prompt.
+# Exercise the kernel replacement and rollback directly under the node lock.
 sed '/^main "\$@"$/d' "$tmp/invoker" > "$tmp/kernel-driver"
 cat >> "$tmp/kernel-driver" <<'MOCK'
 init_colors
@@ -373,12 +373,11 @@ curl() {
   return 98
 }
 sb_expected_sha() { sha256sum "$MOCK_TMP/kernel.tar.gz" | cut -d' ' -f1; }
-pick_port() { echo 23456; }
-prompt_port() { echo 'prompt reached' >> "$MOCK_TMP/calls"; return 1; }
 if [[ "$1" == fresh ]]; then
   install_sing_box force
 else
-  add_snell 5
+  sbx_lock install_sing_box force snell || exit 1
+  echo "kernel committed" >> "$MOCK_TMP/calls"
 fi
 MOCK
 mkdir "$tmp/archive"
@@ -414,7 +413,7 @@ run_kernel() {
   bash "$tmp/kernel-driver" "$mode" > "$tmp/out" 2>&1 || status=$?
   [[ "$expected" == "$status" ]] || report_fail "kernel expected $expected, got $status"
   if [[ "$status" != 0 ]]; then
-    if rg -q '^prompt reached$' "$tmp/calls"; then report_fail 'node prompt reached after kernel failure'; fi
+    if rg -q '^kernel committed$' "$tmp/calls"; then report_fail 'kernel committed after failure'; fi
     no_log 'sing-box 安装完成'
   fi
   file_is "$bin/sing-box.bak" stale-backup
@@ -451,7 +450,7 @@ reset_kernel
 run_kernel 0
 cmp "$bin/sing-box" "$tmp/archive/sing-box"
 file_is "$bin/libcronet.so" new-lib
-rg -q '^prompt reached$' "$tmp/calls"
+rg -q '^kernel committed$' "$tmp/calls"
 [[ -e "$tmp/sing-box" && ! -e "$kernel_txn" ]]
 echo 'PASS: kernel version, capability, config and restart checks restore bytes and prior service state'
 

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # artifact_check.sh — 发布产物一致性与版本一致性自检（Release 前必须全部通过）
 #
-# 用法: bash scripts/artifact_check.sh <dist目录> [已废弃: 第二参数被忽略]
+# 用法: bash scripts/artifact_check.sh <产物目录>
 #
 # 检查项：
 #   1. 七个架构产物全部存在
 #   2. SHA256SUMS 中每个产物恰好出现一次
 #   3. 实际 sha256 与 SHA256SUMS 记录一致
 #   4. installer APP_VERSION / Go internal/version / 二进制 version 三方一致
-#      （本项目不依赖 Git Tag，版本一致性不涉及任何 Git Tag）
+#      （发布前检查，不依赖远端标签）
 set -euo pipefail
 
 ARTIFACTS="${1:-artifacts}"

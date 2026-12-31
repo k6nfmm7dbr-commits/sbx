@@ -95,13 +95,13 @@ ck "正常配置 → ensure 成功返回 0" 0 "$RC"
 
 # ---- ensure_panel_conf：不存在 → 走生成路径（本测试只验证不报错崩溃） ----
 rm -f "$PANEL_CONF"
-# 生成路径依赖 rand_hex/pick_port/cat 等，这里仅验证“文件不存在时不调用 ensure-token”
-OUT=$( { source "$TMPD/ensure.sh"; rand_hex() { echo deadbeef; }; pick_port() { echo 18345; }; APP_DIR="$TMPD/app"; NODES_JSON="$PANEL_CONF.nodes"; mkdir -p "$APP_DIR"; ensure_panel_conf; } 2>&1 ); RC=$?
+# 生成路径依赖 pick_port/cat 等，这里仅验证“文件不存在时不调用 ensure-token”
+OUT=$( { source "$TMPD/ensure.sh"; pick_port() { echo 18345; }; APP_DIR="$TMPD/app"; NODES_JSON="$PANEL_CONF.nodes"; mkdir -p "$APP_DIR"; ensure_panel_conf; } 2>&1 ); RC=$?
 [[ -f "$PANEL_CONF" ]]; ck "配置不存在时按原逻辑生成新配置" 0 $?
 
 # ---- nftables-only（v3.0.9）：生成的 panel.json 不得含 backend / ipt_script ----
 rm -f "$PANEL_CONF"
-OUT=$( { source "$TMPD/ensure.sh"; rand_hex() { echo deadbeef; }; pick_port() { echo 18345; }; APP_DIR="$TMPD/app"; WEB_DIR="$TMPD/app/web"; NODES_JSON="$PANEL_CONF.nodes"; mkdir -p "$APP_DIR"; ensure_panel_conf; } 2>&1 )
+OUT=$( { source "$TMPD/ensure.sh"; pick_port() { echo 18345; }; APP_DIR="$TMPD/app"; WEB_DIR="$TMPD/app/web"; NODES_JSON="$PANEL_CONF.nodes"; mkdir -p "$APP_DIR"; ensure_panel_conf; } 2>&1 )
 grep -q '"nft_conf"' "$PANEL_CONF"; ck "新 panel.json 含 nft_conf" 0 $?
 grep -q '"ipt_script"' "$PANEL_CONF"; [[ $? -ne 0 ]]; ck "新 panel.json 不含 ipt_script" 0 $?
 grep -q '"backend"' "$PANEL_CONF"; [[ $? -ne 0 ]]; ck "新 panel.json 不含 backend" 0 $?
