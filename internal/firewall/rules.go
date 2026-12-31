@@ -93,18 +93,6 @@ func genNFT(list []nodes.Node, epoch uint64, current Snapshot) string {
 		b.WriteByte('\n')
 	}
 
-	portSet := func(ranges [][2]int64) string {
-		parts := make([]string, 0, len(ranges))
-		for _, r := range ranges {
-			if r[0] == r[1] {
-				parts = append(parts, fmt.Sprintf("%d", r[0]))
-			} else {
-				parts = append(parts, fmt.Sprintf("%d-%d", r[0], r[1]))
-			}
-		}
-		return "{ " + strings.Join(parts, ", ") + " }"
-	}
-
 	type chainDef struct {
 		chain   string
 		ifaceKw string
@@ -119,8 +107,8 @@ func genNFT(list []nodes.Node, epoch uint64, current Snapshot) string {
 		rule(cd.chain, "%s \"lo\" return", cd.ifaceKw)
 		rule(cd.chain, "counter name sbx_sys_%s", cd.suffix)
 		for _, n := range list {
-			ranges := nodes.ParsePorts(n)
-			if len(ranges) == 0 {
+			port, ok := nodes.ListenPort(n)
+			if !ok {
 				continue
 			}
 			for _, proto := range nodes.Protocols(n) {
@@ -132,11 +120,11 @@ func genNFT(list []nodes.Node, epoch uint64, current Snapshot) string {
 					// 「没人连节点也有流量」。加上 conntrack 原始方向的目的端口
 					// ——这条连接当初就是连到这个节点端口的——才是真正的回包。
 					rule(cd.chain, "%s %s %s ct original proto-dst %s counter name sbx_n%s_%s",
-						proto, cd.dirKw, portSet(ranges), portSet(ranges), nodes.IDString(n), cd.suffix)
+						proto, cd.dirKw, fmt.Sprintf("{ %d }", port), fmt.Sprintf("{ %d }", port), nodes.IDString(n), cd.suffix)
 					continue
 				}
 				rule(cd.chain, "%s %s %s counter name sbx_n%s_%s",
-					proto, cd.dirKw, portSet(ranges), nodes.IDString(n), cd.suffix)
+					proto, cd.dirKw, fmt.Sprintf("{ %d }", port), nodes.IDString(n), cd.suffix)
 			}
 		}
 		closeChain()

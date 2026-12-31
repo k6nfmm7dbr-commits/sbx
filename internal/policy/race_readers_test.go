@@ -59,6 +59,8 @@ func TestReconcileConcurrentWithReaders(t *testing.T) {
 				if states, _ := s.Snapshot(); len(states) > 0 {
 					_ = states["1"].ActiveIPs
 				}
+				v, _ := s.StateView()
+				_, _ = v.Lookup("1")
 				_ = s.IPStateSnapshot()
 				_ = s.ActiveIPs("1")
 				_ = s.NodeIPSnapshot("1")
@@ -81,12 +83,12 @@ func TestReconcileConcurrentWithReaders(t *testing.T) {
 		}
 	}()
 
-	// 节点删除与 reconcile 并发（DeleteNode 同时持 runMu 与 mu，锁序必须一致）
+	// 第二个写入方与快照读取并发
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		for !stop.Load() {
-			_ = s.DeleteNode(context.Background(), "2")
+			_ = s.Reconcile(context.Background())
 			time.Sleep(time.Millisecond)
 		}
 	}()

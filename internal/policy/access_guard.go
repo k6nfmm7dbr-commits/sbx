@@ -55,16 +55,12 @@ func (s *Service) beginAccessTransition(ctx context.Context, before, after []nod
 		if newer != nil && reflect.DeepEqual(nodes.AccessOf(n), nodes.AccessOf(newer)) && nodes.Str(n, "port") == nodes.Str(newer, "port") {
 			continue
 		}
-		for _, r := range nodes.ParsePorts(n) {
-			for p := r[0]; p <= r[1]; p++ {
-				ports[p] = true
-			}
+		if p, ok := nodes.ListenPort(n); ok {
+			ports[p] = true
 		}
 		if newer != nil {
-			for _, r := range nodes.ParsePorts(newer) {
-				for p := r[0]; p <= r[1]; p++ {
-					ports[p] = true
-				}
+			if p, ok := nodes.ListenPort(newer); ok {
+				ports[p] = true
 			}
 		}
 	}
@@ -72,10 +68,8 @@ func (s *Service) beginAccessTransition(ctx context.Context, before, after []nod
 		if old[id] != nil || !restricted(n) {
 			continue
 		}
-		for _, r := range nodes.ParsePorts(n) {
-			for p := r[0]; p <= r[1]; p++ {
-				ports[p] = true
-			}
+		if p, ok := nodes.ListenPort(n); ok {
+			ports[p] = true
 		}
 	}
 	script := guardScript(ports)

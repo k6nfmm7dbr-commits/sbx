@@ -23,7 +23,7 @@ sudo sbx --recover-upgrade
 
 - 默认读取 GitHub 最新稳定 Release；可以用 `SBX_RELEASE_TAG=v3.0.35` 指定版本，不接受低于当前安装器的版本。
 - 升级先用暂存的新内核（不换内核时用现有内核）对当前配置执行 `check -c`。宿主机另由暂存的 `sbx-core node ports` 读取未暂停节点，不依赖 jq；有端口时需要 `ss`（iproute2）。节点解析、查询失败或监听者归属不明都中止升级。已有监听只接受处于运行态的受管服务，PID 必须与 systemd MainPID 或 OpenRC pidfile 一致，并核对 `/proc/<pid>/exe` 与已安装内核。沙箱和 `SBX_NO_SERVICE` 不扫描宿主端口。
-- 服务定义写入、权限设置、注册或重载失败不能算成功。正常安装和升级要求连续三次确认服务状态，并直连 `/readyz`，仅接受 HTTP 200 和顶层布尔值 `ready:true`、`policy_ok:true`。`collector_ok:false` 只提示统计降级。仅恢复旧版时，且 `/readyz` 明确返回 404，才改查 `/healthz`，要求 HTTP 200、`ok:true` 且无策略失败。连接失败、跳转、503 和异常 JSON 不触发兼容降级。
+- 服务定义写入、权限设置、注册或重载失败不能算成功。正常安装和升级要求连续三次确认服务状态，并直连 `/readyz`，仅接受 HTTP 200 和顶层布尔值 `ready:true`、`policy_ok:true`。新版采集失败或过期将使 `/readyz` 返回 503。兼容旧版 HTTP 200 的 `collector_ok:false` 时只提示统计降级。仅恢复旧版时，且 `/readyz` 明确返回 404，才改查 `/healthz`，要求 HTTP 200、`ok:true` 且无策略失败。连接失败、跳转、503 和异常 JSON 不触发兼容降级。
 
 ## 失败诊断
 

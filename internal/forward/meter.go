@@ -109,18 +109,28 @@ func (m *Meter) Sample(ctx context.Context, counters map[int64]Usage) error {
 			return err
 		}
 		defer tx.Rollback()
+		totalStmt, err := tx.PrepareContext(ctx, `INSERT INTO sbx_forward_meter(rule_id,raw_up,raw_down,total_up,total_down) VALUES(?,?,?,?,?)
+ ON CONFLICT(rule_id) DO UPDATE SET raw_up=excluded.raw_up,raw_down=excluded.raw_down,
+ total_up=total_up+excluded.total_up,total_down=total_down+excluded.total_down`)
+		if err != nil {
+			return err
+		}
+		defer totalStmt.Close()
+		dayStmt, err := tx.PrepareContext(ctx, `INSERT INTO sbx_forward_daily(day,rule_id,up,down) VALUES(?,?,?,?)
+ ON CONFLICT(day,rule_id) DO UPDATE SET up=up+excluded.up,down=down+excluded.down`)
+		if err != nil {
+			return err
+		}
+		defer dayStmt.Close()
 		// 日历史永久保留，不做固定天数清理。
 		for id, v := range changes {
 			c, up, down := v.raw, v.delta.Up, v.delta.Down
-			_, err = tx.ExecContext(ctx, `INSERT INTO sbx_forward_meter(rule_id,raw_up,raw_down,total_up,total_down) VALUES(?,?,?,?,?)
- ON CONFLICT(rule_id) DO UPDATE SET raw_up=excluded.raw_up,raw_down=excluded.raw_down,
- total_up=total_up+excluded.total_up,total_down=total_down+excluded.total_down`, id, c.Up, c.Down, up, down)
+			_, err = totalStmt.ExecContext(ctx, id, c.Up, c.Down, up, down)
 			if err != nil {
 				return err
 			}
 			if up != 0 || down != 0 {
-				_, err = tx.ExecContext(ctx, `INSERT INTO sbx_forward_daily(day,rule_id,up,down) VALUES(?,?,?,?)
- ON CONFLICT(day,rule_id) DO UPDATE SET up=up+excluded.up,down=down+excluded.down`, date, id, up, down)
+				_, err = dayStmt.ExecContext(ctx, date, id, up, down)
 				if err != nil {
 					return err
 				}

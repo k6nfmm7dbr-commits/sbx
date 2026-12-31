@@ -61,6 +61,9 @@ func NewManager(cfg *config.Config, db *database.DB) (*Manager, error) {
 	if ncfg == nil || !ncfg.Enabled {
 		return nil, nil
 	}
+	if _, _, ok := parseHHMM(ncfg.DailyAt); !ok {
+		return nil, fmt.Errorf("notify.daily_at 必须是 24 小时制 HH:MM")
+	}
 	client := &http.Client{
 		// 超时同时由 http.Client 与每次调用的 context 兜底。
 		Timeout: time.Duration(ncfg.TimeoutSeconds) * time.Second,
@@ -243,7 +246,10 @@ func (m *Manager) claimDailyAttempt(day string, now time.Time) (bool, error) {
 
 // dailyTimeReached 判断当天是否已到配置的发送时刻。
 func (m *Manager) dailyTimeReached(now time.Time) bool {
-	h, mi := parseHHMM(m.ncfg.DailyAt)
+	h, mi, ok := parseHHMM(m.ncfg.DailyAt)
+	if !ok {
+		return false
+	}
 	at := time.Date(now.Year(), now.Month(), now.Day(), h, mi, 0, 0, m.loc)
 	return !now.Before(at)
 }
@@ -262,17 +268,12 @@ func (m *Manager) dailyDue(now time.Time) (string, bool) {
 	return day, true
 }
 
-func parseHHMM(s string) (int, int) {
-	var h, mi int
-	// 格式已由 config.Validate 保证为 HH:MM，这里解析失败只会得到 0:00。
-	_, _ = fmt.Sscanf(s, "%d:%d", &h, &mi)
-	if h < 0 || h > 23 {
-		h = 0
+func parseHHMM(s string) (int, int, bool) {
+	t, err := time.Parse("15:04", s)
+	if err != nil || len(s) != 5 {
+		return 0, 0, false
 	}
-	if mi < 0 || mi > 59 {
-		mi = 0
-	}
-	return h, mi
+	return t.Hour(), t.Minute(), true
 }
 
 // dispatch 渲染并发送消息。日报的重试由持久化调度控制，其余事件在这里退避重试。

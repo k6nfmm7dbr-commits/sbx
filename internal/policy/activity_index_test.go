@@ -24,3 +24,24 @@ func TestActivityPortIndexInvalidatesWhenNodesSliceReplaced(t *testing.T) {
 		t.Fatalf("节点替换后端口索引陈旧: %#v", idx2)
 	}
 }
+
+func TestActivityIndexContentKey(t *testing.T) {
+	s := &Service{}
+	list := []nodes.Node{{"id": 1, "port": 443}}
+	initial := s.activityPortIndex(list)
+	same := s.activityPortIndex([]nodes.Node{{"id": 1, "port": 443}})
+	if reflect.ValueOf(initial).Pointer() != reflect.ValueOf(same).Pointer() {
+		t.Fatal("equal inventory missed cache")
+	}
+	list[0]["id"] = 2
+	if got := s.activityPortIndex(list); got[443] != "2" {
+		t.Fatalf("stale owner: %v", got)
+	}
+	list[0]["port"] = 8443
+	if got := s.activityPortIndex(list); got[8443] != "2" || got[443] != "" {
+		t.Fatalf("stale ports: %v", got)
+	}
+	if len(s.activityPortIndex(list[:0])) != 0 || len(s.activityPortIndex(nil)) != 0 || s.activityPortIndex(list)[8443] != "2" {
+		t.Fatal("empty inventory invalidation")
+	}
+}

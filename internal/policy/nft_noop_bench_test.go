@@ -59,10 +59,8 @@ func BenchmarkLegacyRatePortExpansion(b *testing.B) {
 		for id, mbps := range rate {
 			for _, n := range list {
 				if nodes.IDString(n) == id {
-					for _, r := range nodes.ParsePorts(n) {
-						for p := r[0]; p <= r[1]; p++ {
-							ratePorts[p] = mbps
-						}
+					if p, ok := nodes.ListenPort(n); ok {
+						ratePorts[p] = mbps
 					}
 				}
 			}

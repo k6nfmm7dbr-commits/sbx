@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -40,19 +41,13 @@ func TestPragmaProfile(t *testing.T) {
 
 // 覆盖值必须走白名单：任意字符串不得被拼进 PRAGMA 语句。
 func TestSynchronousOverrideWhitelist(t *testing.T) {
-	db, err := Open(filepath.Join(t.TempDir(), "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-
 	for _, ok := range []string{"FULL", "normal", " Extra "} {
-		if err := db.applySynchronous(ok); err != nil {
+		if _, err := synchronousMode(ok); err != nil {
 			t.Errorf("%q 应被接受: %v", ok, err)
 		}
 	}
 	for _, bad := range []string{"2; DROP TABLE totals", "", "FULLY", "NORMAL;"} {
-		if err := db.applySynchronous(bad); err == nil {
+		if _, err := synchronousMode(bad); err == nil {
 			t.Errorf("%q 应被拒绝（白名单）", bad)
 		}
 	}
@@ -109,5 +104,49 @@ func BenchmarkCommitTickBatch(b *testing.B) {
 		if err := tx.Commit(); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestMaintenanceProfileAfterReconnect(t *testing.T) {
+	for mode, want := range map[string]int{"": 1, "invalid": 1, " FULL ": 2, "extra": 3, "off": 0} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("SBX_SQLITE_SYNCHRONOUS", mode)
+			d, err := Open(filepath.Join(t.TempDir(), "db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Close()
+			t.Setenv("SBX_SQLITE_SYNCHRONOUS", "NORMAL")
+			m := d.MaintenanceDB()
+			defer m.Close()
+			for pool, timeout := range map[*sql.DB]int{d.DB: 30000, m: 25} {
+				pool.SetMaxIdleConns(0)
+				for name, value := range map[string]int{"busy_timeout": timeout, "synchronous": want} {
+					var got int
+					if err := pool.QueryRow("PRAGMA " + name).Scan(&got); err != nil || got != value {
+						t.Fatalf("%s=%d want %d err=%v", name, got, value, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSchemaScriptLiteralAndRollback(t *testing.T) {
+	d, err := Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if err := d.migrate(Schema + `-- comment; ignored
+ INSERT INTO meta VALUES('old','a;b');`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.migrate(`UPDATE meta SET v='bad'; INVALID SQL;`); err == nil {
+		t.Fatal("invalid SQL accepted")
+	}
+	var got string
+	if err := d.QueryRow(`SELECT v FROM meta WHERE k='old'`).Scan(&got); err != nil || got != "a;b" {
+		t.Fatalf("history=%q err=%v", got, err)
 	}
 }

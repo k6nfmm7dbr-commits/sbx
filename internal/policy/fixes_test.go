@@ -314,9 +314,9 @@ func TestNothingToEnforceSkipsNFT(t *testing.T) {
 	}
 }
 
-// ---- 孤儿策略配置清理 ---------------------------------------------------
+// ---- 策略配置保留 ---------------------------------------------------
 
-func TestOrphanPolicyConfigPurged(t *testing.T) {
+func TestReconcilePreservesMissingNodePolicy(t *testing.T) {
 	s := newTestService(t)
 	seedNode(t, s, 1, "vless", 443)
 	ctx := context.Background()
@@ -324,7 +324,7 @@ func TestOrphanPolicyConfigPurged(t *testing.T) {
 	s.SetRemoteIPs(procResult(nil, nil, false))
 	s.SetLocalAddrs(func() (map[string]bool, error) { return map[string]bool{}, nil })
 
-	// 节点 7 早已被 nodes CLI 删除，但策略行残留
+	// 当前列表不含节点 7，不能推断其已被永久删除
 	if err := s.UpsertConfig(ctx, Config{NodeID: "7", Paused: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +336,64 @@ func TestOrphanPolicyConfigPurged(t *testing.T) {
 		"SELECT COUNT(*) FROM node_policy WHERE node_id='7'").Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 0 {
-		t.Errorf("孤儿策略配置未被清理, 剩余 %d 行", n)
+	if n != 1 {
+		t.Errorf("节点策略配置被误删, 剩余 %d 行", n)
+	}
+}
+
+func TestStateViewIsolation(t *testing.T) {
+	s := newTestService(t)
+	seedNode(t, s, 1, "vless", 443)
+	ctx := context.Background()
+	s.SetConntrack(func(string) connection.ConntrackResult { return connection.ConntrackResult{Available: true} })
+	s.SetRemoteIPs(procResult(nil, nil, false))
+	if err := s.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	old, ready := s.StateView()
+	if !ready {
+		t.Fatal("not ready")
+	}
+	cp, _ := s.Snapshot()
+	delete(cp, "1")
+	if st, ok := old.Lookup("1"); !ok || st.Paused {
+		t.Fatal("mutable snapshot leaked")
+	}
+	if n := testing.AllocsPerRun(100, func() { v, _ := s.StateView(); _, _ = v.Lookup("1") }); n != 0 {
+		t.Fatalf("view allocations: %v", n)
+	}
+	if err := s.UpsertConfig(ctx, Config{NodeID: "1", Paused: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ := s.StateView()
+	a, _ := old.Lookup("1")
+	b, _ := cur.Lookup("1")
+	if a.Paused || !b.Paused {
+		t.Fatal("view not stable across publication")
+	}
+}
+
+func TestWriterWaitCancellation(t *testing.T) {
+	s := newTestService(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	s.runMu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- s.withWriter(ctx, func() error { return fmt.Errorf("canceled writer entered") }) }()
+	select {
+	case err := <-done:
+		if err != context.DeadlineExceeded {
+			t.Fatalf("writer returned %v", err)
+		}
+	case <-time.After(time.Second):
+		s.runMu.Unlock()
+		t.Fatal("blocked on canceled writer")
+	}
+	s.runMu.Unlock()
+	if err := s.withWriter(context.Background(), func() error { return nil }); err != nil {
+		t.Fatal(err)
 	}
 }

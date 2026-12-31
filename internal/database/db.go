@@ -93,7 +93,8 @@ CREATE TABLE IF NOT EXISTS node_policy (
 // busy_timeout 仅在与其他进程（如迁移期共存的旧面板）竞争时兜底。
 type DB struct {
 	*sql.DB
-	path string
+	path        string
+	synchronous string
 }
 
 // Open 打开（必要时创建）数据库并执行迁移。
@@ -102,22 +103,6 @@ func Open(path string) (*DB, error) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, fmt.Errorf("创建数据目录失败: %w", err)
 		}
-	}
-	db := sql.OpenDB(&pragmaConnector{dsn: "file:" + path})
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(0) // 进程生命周期内复用同一连接
-	db.SetConnMaxIdleTime(0)
-
-	d := &DB{DB: db, path: path}
-	// WAL 让读写并发互不阻塞；个别文件系统不支持时静默退回（对齐旧行为）。
-	if _, err := d.Exec("PRAGMA journal_mode=WAL"); err != nil {
-		slog.Debug("WAL 不可用, 使用默认日志模式", "err", err)
-	}
-	// 限制 -wal 文件上限：checkpoint 后把超出 limit 的 wal 截断回收，
-	// 避免 IO 尖峰后 wal 长期占住高水位（真机观察到 wal≈4MB 而主库仅 57KB）。
-	if _, err := d.Exec("PRAGMA journal_size_limit=8388608"); err != nil {
-		slog.Debug("journal_size_limit 设置失败", "err", err)
 	}
 	// WAL 下 synchronous=NORMAL 是官方推荐档位：事务提交不做 fsync，只在
 	// checkpoint 时 fsync。权衡（据实说明，不掩盖）：
@@ -129,14 +114,31 @@ func Open(path string) (*DB, error) {
 	//     则会同时丢失易失的内核计数器，无法保证补回。
 	//   - SBX_SQLITE_SYNCHRONOUS=FULL 提高已提交事务的掉电持久性，但不保护
 	//     还没有采样落库的内核计数器。
+	mode := "NORMAL"
 	if v := os.Getenv("SBX_SQLITE_SYNCHRONOUS"); v != "" {
-		if err := d.applySynchronous(v); err != nil {
-			slog.Warn("synchronous 覆盖值无效, 保持 NORMAL", "value", v, "err", err)
+		var err error
+		mode, err = synchronousMode(v)
+		if err != nil {
+			slog.Warn("synchronous 覆盖值无效, 保持 NORMAL", "err", err)
 		}
-	} else if _, err := d.Exec("PRAGMA synchronous=NORMAL"); err != nil {
-		slog.Debug("synchronous=NORMAL 设置失败", "err", err)
 	}
-	if err := d.migrate(); err != nil {
+	db := sql.OpenDB(&pragmaConnector{dsn: "file:" + path, synchronous: mode})
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	db.SetConnMaxLifetime(0) // 进程生命周期内复用同一连接
+	db.SetConnMaxIdleTime(0)
+
+	d := &DB{DB: db, path: path, synchronous: mode}
+	// WAL 让读写并发互不阻塞；个别文件系统不支持时静默退回（对齐旧行为）。
+	if _, err := d.Exec("PRAGMA journal_mode=WAL"); err != nil {
+		slog.Debug("WAL 不可用, 使用默认日志模式", "err", err)
+	}
+	// 限制 -wal 文件上限：checkpoint 后把超出 limit 的 wal 截断回收，
+	// 避免 IO 尖峰后 wal 长期占住高水位（真机观察到 wal≈4MB 而主库仅 57KB）。
+	if _, err := d.Exec("PRAGMA journal_size_limit=8388608"); err != nil {
+		slog.Debug("journal_size_limit 设置失败", "err", err)
+	}
+	if err := d.migrate(Schema); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -147,29 +149,28 @@ func Open(path string) (*DB, error) {
 func (d *DB) Path() string { return d.path }
 
 // MaintenanceDB returns a separate single-connection pool for bounded,
-// independent access. It does not migrate or change journal mode.
+// independent access. It inherits the file journal mode without migration
+// and applies the same synchronous setting as the main pool.
 // The short busy timeout lets existing SQLite writers win rather than tying
 // up the collector's connection. The caller must close the returned pool.
 func (d *DB) MaintenanceDB() *sql.DB {
-	db := sql.OpenDB(&pragmaConnector{dsn: "file:" + d.path, busyMS: 25})
+	db := sql.OpenDB(&pragmaConnector{dsn: "file:" + d.path, busyMS: 25, synchronous: d.synchronous})
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	return db
 }
 
-// applySynchronous 应用 SBX_SQLITE_SYNCHRONOUS 覆盖值。
-// 用白名单限定取值，绝不把环境变量直接拼进 PRAGMA 语句。
-func (d *DB) applySynchronous(v string) error {
+// synchronousMode 仅允许白名单中的 PRAGMA 常量。
+func synchronousMode(v string) (string, error) {
 	norm := strings.ToUpper(strings.TrimSpace(v))
 	switch norm {
 	case "FULL", "NORMAL", "OFF", "EXTRA":
-		_, err := d.Exec("PRAGMA synchronous=" + norm)
-		return err
+		return norm, nil
 	}
-	return fmt.Errorf("不支持的值: %q（可选 FULL/NORMAL/OFF/EXTRA）", v)
+	return "NORMAL", fmt.Errorf("不支持的 synchronous 值（可选 FULL/NORMAL/OFF/EXTRA）")
 }
 
-func (d *DB) migrate() error {
+func (d *DB) migrate(schema string) error {
 	// 迁移全部放入单个事务：CREATE / ALTER / UPDATE 任一失败即整体回滚，
 	// 绝不留半迁移 schema。MaxOpenConns=1 下事务独占连接，因此 PRAGMA
 	// 查询也必须走 tx（不能走 d.Query，否则会与事务争用同一连接而死锁）。
@@ -179,10 +180,9 @@ func (d *DB) migrate() error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	for _, stmt := range splitStatements(Schema) {
-		if _, err := tx.Exec(stmt); err != nil {
-			return fmt.Errorf("建表失败: %w", err)
-		}
+	// 交给 SQLite 原生解析完整脚本，保留字符串、注释和触发器中的分号。
+	if _, err := tx.Exec(schema); err != nil {
+		return fmt.Errorf("建表失败: %w", err)
 	}
 	// 无损迁移旧库：旧 samples 没有 duration_ms / valid 列。
 	cols, err := sampleColumns(tx)
@@ -290,11 +290,12 @@ func tableColumns(q querier, table string) (map[string]bool, error) {
 	return out, rows.Err()
 }
 
-// pragmaConnector 包装 modernc 驱动：每个新建连接自动执行 busy_timeout，
+// pragmaConnector 包装 modernc 驱动：每个新建连接自动设置 busy_timeout 和 synchronous，
 // 保证连接池重建后设置不丢。
 type pragmaConnector struct {
-	dsn    string
-	busyMS int
+	dsn         string
+	busyMS      int
+	synchronous string
 }
 
 func (c *pragmaConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -302,39 +303,20 @@ func (c *pragmaConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	if ec, ok := conn.(driver.ExecerContext); ok {
-		busyMS := c.busyMS
-		if busyMS == 0 {
-			busyMS = 30000
-		}
-		if _, err := ec.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout=%d", busyMS), nil); err != nil {
-			slog.Debug("busy_timeout 设置失败", "err", err)
-		}
+	ec, ok := conn.(driver.ExecerContext)
+	if !ok {
+		conn.Close()
+		return nil, fmt.Errorf("SQLite 连接无法初始化 PRAGMA")
+	}
+	busyMS := c.busyMS
+	if busyMS == 0 {
+		busyMS = 30000
+	}
+	if _, err := ec.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout=%d; PRAGMA synchronous=%s", busyMS, c.synchronous), nil); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("初始化 SQLite PRAGMA: %w", err)
 	}
 	return conn, nil
 }
 
 func (c *pragmaConnector) Driver() driver.Driver { return &sqlite.Driver{} }
-
-// splitStatements 把 SQL 脚本按分号切成独立语句。
-func splitStatements(script string) []string {
-	var out []string
-	for _, part := range strings.Split(script, ";") {
-		stmt := strings.TrimSpace(part)
-		if stmt == "" || isCommentOnly(stmt) {
-			continue
-		}
-		out = append(out, stmt)
-	}
-	return out
-}
-
-func isCommentOnly(stmt string) bool {
-	for _, line := range strings.Split(stmt, "\n") {
-		t := strings.TrimSpace(line)
-		if t != "" && !strings.HasPrefix(t, "--") {
-			return false
-		}
-	}
-	return true
-}

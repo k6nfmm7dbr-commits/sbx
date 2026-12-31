@@ -106,7 +106,7 @@ func TestDeleteNodeCleansIPState(t *testing.T) {
 	before := s.Version()
 	ch, cancel := s.Subscribe()
 	defer cancel()
-	if err := s.DeleteNode(ctx, "1"); err != nil {
+	if err := s.reconcile(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if s.Version() == before {

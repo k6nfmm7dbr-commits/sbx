@@ -520,13 +520,14 @@ func PortConflicts(list []Node) map[int64][]int64 {
 	return out
 }
 
-// ParsePorts 对齐 panel.parse_ports：唯一监听端口 -> [(p,p)]，非法返回空。
-func ParsePorts(n Node) [][2]int64 {
-	p, err := toInt(n["port"])
-	if err != nil || p < 1 || p > 65535 {
-		return nil
+// ListenPort is the single integer port used by the sing-box inbound.
+// Ranges and fractional ports are not valid node records.
+func ListenPort(n Node) (int64, bool) {
+	p, ok := strictInt64(n["port"])
+	if !ok || p < 1 || p > 65535 {
+		return 0, false
 	}
-	return [][2]int64{{p, p}}
+	return p, true
 }
 
 var protoTransports = map[string][]string{

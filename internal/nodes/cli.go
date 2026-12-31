@@ -89,10 +89,8 @@ func (c *CLI) runCommand(args []string, lockMutations bool) int {
 			if paused, _ := n["paused"].(bool); paused {
 				continue
 			}
-			for _, span := range ParsePorts(n) {
-				for p := span[0]; p <= span[1]; p++ {
-					fmt.Fprintln(c.Stdout, p)
-				}
+			if p, ok := ListenPort(n); ok {
+				fmt.Fprintln(c.Stdout, p)
 			}
 		}
 		return exitOK
@@ -427,10 +425,8 @@ func (c *CLI) cmdAddBatch(args []string) int {
 	// 已占用端口集合：既有节点的全部监听端口（含多端口节点）。
 	used := map[int64]bool{}
 	for _, n := range list {
-		for _, pr := range ParsePorts(n) {
-			for p := pr[0]; p <= pr[1]; p++ {
-				used[p] = true
-			}
+		if p, ok := ListenPort(n); ok {
+			used[p] = true
 		}
 	}
 	created := make([]map[string]any, 0, len(specs))

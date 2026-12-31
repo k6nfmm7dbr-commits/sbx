@@ -227,19 +227,28 @@ func (s *Server) serveRoutes(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// A stale collector is not ready even if the process is still alive.
+func (s *Server) readiness() (ready, policyOK, collectorOK bool, lastOK int64) {
+	policyOK = s.policy != nil && s.policy.Ready()
+	interval := 2
+	if s.cfg != nil && s.cfg.Interval > 0 {
+		interval = s.cfg.Interval
+	}
+	if s.src != nil {
+		st := s.src.StatusLite()
+		lastOK = st.LastOK
+		age := time.Now().Unix() - lastOK
+		collectorOK = st.Error == "" && lastOK > 0 && age >= -5 && age <= int64(max(15, interval*4))
+	}
+	ready = collectorOK && policyOK && (s.forward == nil || s.forward.Ready())
+	return
+}
+
 func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, route string) {
 	switch route {
 	case "/readyz":
-		// Keep readiness independent of the legacy liveness contract. A
-		// collector error degrades statistics, not the forwarding service.
-		policyOK := s.policy != nil && s.policy.Ready()
-		collectorOK := false
-		if s.src != nil {
-			st := s.src.StatusLite()
-			collectorOK = st.Error == "" && st.LastOK > 0
-		}
+		ready, policyOK, collectorOK, _ := s.readiness()
 		status := http.StatusOK
-		ready := policyOK && (s.forward == nil || s.forward.Ready())
 		if !ready {
 			status = http.StatusServiceUnavailable
 		}

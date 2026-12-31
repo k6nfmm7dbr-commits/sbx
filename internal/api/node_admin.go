@@ -486,10 +486,8 @@ func (s *Server) createNodeBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	usedPorts := map[int]bool{}
 	for _, n := range list {
-		for _, pr := range nodes.ParsePorts(n) {
-			for p := pr[0]; p <= pr[1]; p++ {
-				usedPorts[int(p)] = true
-			}
+		if p, ok := nodes.ListenPort(n); ok {
+			usedPorts[int(p)] = true
 		}
 	}
 	listeners, err := listeningTCPPorts()
@@ -646,10 +644,8 @@ func (s *Server) verifyBatchPortsFree(ports []int) error {
 	}
 	used := map[int]bool{}
 	for _, n := range list {
-		for _, pr := range nodes.ParsePorts(n) {
-			for p := pr[0]; p <= pr[1]; p++ {
-				used[int(p)] = true
-			}
+		if p, ok := nodes.ListenPort(n); ok {
+			used[int(p)] = true
 		}
 	}
 	listeners, err := listeningTCPPorts()

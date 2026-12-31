@@ -4,7 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"time"
+	"sync"
 
 	"github.com/k6nfmm7dbr-commits/sbx/internal/fsx"
 )
@@ -16,20 +16,31 @@ func LockWriter(ctx context.Context, appDir string) (*os.File, error) {
 	return fsx.Lock(ctx, filepath.Join(appDir, ".policy-writer.lock"))
 }
 
-func (s *Service) withWriter(ctx context.Context, fn func() error) error {
-	if !s.runMu.TryLock() {
-		ticker := time.NewTicker(20 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-ticker.C:
-			}
-			if s.runMu.TryLock() {
-				break
-			}
+// writerMutex 的零值可用。状态查询和策略写入必须共用同一把锁。
+type writerMutex struct {
+	once sync.Once
+	held chan struct{}
+}
+
+func (m *writerMutex) lockContext(ctx context.Context) error {
+	m.once.Do(func() { m.held = make(chan struct{}, 1) })
+	select {
+	case m.held <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			m.Unlock()
+			return err
 		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func (m *writerMutex) Lock()   { _ = m.lockContext(context.Background()) }
+func (m *writerMutex) Unlock() { <-m.held }
+
+func (s *Service) withWriter(ctx context.Context, fn func() error) error {
+	if err := s.runMu.lockContext(ctx); err != nil {
+		return err
 	}
 	defer s.runMu.Unlock()
 	lock, err := LockWriter(ctx, s.appDir)
@@ -37,6 +48,9 @@ func (s *Service) withWriter(ctx context.Context, fn func() error) error {
 		return err
 	}
 	defer lock.Close()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return fn()
 }
 

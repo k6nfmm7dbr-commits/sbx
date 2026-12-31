@@ -101,3 +101,19 @@ func TestAPIRateLimitDoesNotAffectHealthOrStaticResources(t *testing.T) {
 		}
 	}
 }
+
+func TestAPIRateLimiterCapacityProtectsExhausted(t *testing.T) {
+	var l apiRateLimiter
+	now := time.Unix(100, 0)
+	for i := 0; i < int(apiRateBurst); i++ {
+		l.allowIP("hot", now)
+	}
+	for i := 0; i < apiRateMaxIPs; i++ {
+		if !l.allowIP(itoa(i), now) {
+			t.Fatal("new IP rejected", i)
+		}
+	}
+	if _, ok := l.clients["0"]; ok || l.size() != apiRateMaxIPs || l.allowIP("hot", now) {
+		t.Fatal("wrong eviction or burst reset")
+	}
+}

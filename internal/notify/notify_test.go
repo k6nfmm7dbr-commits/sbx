@@ -413,3 +413,23 @@ func tableDump(t *testing.T, db *database.DB, table string) string {
 	var _ sql.NullString
 	return string(b)
 }
+
+func TestDailyAtStrict(t *testing.T) {
+	for _, bad := range []string{"", "bad", "9:30", "00:0", "12:60", "24:00", "-1:00", "00:00x", " 00:00"} {
+		cfg := testConfig()
+		cfg.Notify.DailyAt = bad
+		if _, err := NewManager(cfg, nil); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+		m := &Manager{ncfg: cfg.Notify, loc: time.UTC}
+		if m.dailyTimeReached(time.Date(2026, 1, 1, 23, 59, 0, 0, time.UTC)) {
+			t.Errorf("scheduled %q", bad)
+		}
+	}
+	for _, valid := range []string{"00:00", "23:59"} {
+		h, m, ok := parseHHMM(valid)
+		if !ok || fmt.Sprintf("%02d:%02d", h, m) != valid {
+			t.Errorf("rejected %q", valid)
+		}
+	}
+}

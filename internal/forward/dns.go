@@ -55,7 +55,7 @@ func (s *Store) resolve(ctx context.Context, rs []Rule, old answers, refresh boo
 	}
 	out := answers{}
 	for _, r := range rs {
-		if !r.Enabled || net.ParseIP(r.TargetIP) != nil {
+		if !r.Enabled || r.PolicyInvalid || net.ParseIP(r.TargetIP) != nil {
 			continue
 		}
 		if err := Validate(r); err != nil {
@@ -105,16 +105,36 @@ func numeric(r Rule) (Rule, error) {
 func (s *Store) RefreshDNS(ctx context.Context) error { return s.refresh(ctx, false) }
 func (s *Store) refresh(ctx context.Context, force bool) error {
 	version := s.dns.Load()
+	if force {
+		s.mu.Lock()
+		version = s.dns.Load()
+		s.unavailable.Store(true)
+		s.mu.Unlock()
+	}
 	rs, err := list(ctx, s.db)
 	if err != nil {
 		return err
 	}
 	old := s.currentDNS()
 	next, err := s.resolve(ctx, rs, old, true)
+	// A pending rollback must not depend on a second successful lookup if
+	// the last applied addresses are still available in this process.
+	if err != nil && !force && !s.Ready() && ctx.Err() == nil && len(old) > 0 {
+		complete := true
+		for _, r := range rs {
+			if r.Enabled && !r.PolicyInvalid && net.ParseIP(r.TargetIP) == nil && old[r.dnsKey()] == "" {
+				complete = false
+				break
+			}
+		}
+		if complete {
+			next, err = s.resolve(ctx, rs, old, false)
+		}
+	}
 	if err != nil {
 		return err
 	}
-	if !force && (len(next) == 0 || maps.Equal(next, old) && s.Ready()) {
+	if !force && maps.Equal(next, old) && s.Ready() {
 		return nil
 	}
 	s.mu.Lock()
@@ -135,7 +155,13 @@ func (s *Store) refresh(ctx context.Context, force bool) error {
 		}
 	}
 	if err = s.applyRules(ctx, rs, next); err != nil {
+		s.unavailable.Store(true)
 		return err
+	}
+	if !s.Ready() {
+		if _, err = s.db.ExecContext(ctx, clearPending); err != nil {
+			return err
+		}
 	}
 	s.dns.Store(&next)
 	s.unavailable.Store(false)
@@ -143,12 +169,23 @@ func (s *Store) refresh(ctx context.Context, force bool) error {
 }
 
 func (s *Store) RunDNS(ctx context.Context) {
+	s.runDNS(ctx, 5*time.Second)
+}
+func (s *Store) runDNS(ctx context.Context, retryInterval time.Duration) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
+	retry := time.NewTicker(retryInterval)
+	defer retry.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-retry.C:
+			if !s.Ready() {
+				if err := s.RefreshDNS(ctx); err != nil && ctx.Err() == nil {
+					slog.Warn("转发规则重放失败", "err", err)
+				}
+			}
 		case <-ticker.C:
 			if err := s.RefreshDNS(ctx); err != nil && ctx.Err() == nil {
 				slog.Warn("转发地址刷新失败，保留原规则", "err", err)

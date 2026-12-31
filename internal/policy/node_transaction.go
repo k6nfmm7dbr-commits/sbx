@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -192,10 +193,8 @@ func (s *Service) EnforceStartup(ctx context.Context, confPath string) error {
 func transactionGuard(before, after []nodes.Node, sourcesOnly bool) string {
 	ports := map[int64]bool{}
 	add := func(n nodes.Node) {
-		for _, r := range nodes.ParsePorts(n) {
-			for p := r[0]; p <= r[1]; p++ {
-				ports[p] = true
-			}
+		if p, ok := nodes.ListenPort(n); ok {
+			ports[p] = true
 		}
 	}
 	if sourcesOnly {
@@ -403,11 +402,42 @@ func (s *Service) finishNodeTransition(ctx context.Context, j nodeJournal, b nod
 		if err := fsx.RemoveDurable(s.journalPath()); err != nil {
 			return err
 		}
-		// Only now may a background reconciliation irreversibly prune policy rows.
+		// 日志持久移除后才不可回滚；清理失败不能把成功提交误报为待恢复。
+		if !b.SourcesOnly && sha256.Sum256(b.Nodes.Data) != j.Ready.Nodes {
+			s.cleanupCommittedPolicies(ctx, b.Nodes, j.Ready.Nodes)
+		}
 		_ = os.Remove(filepath.Join(s.appDir, j.Backup))
 		return nil
 	})
 	return err
+}
+
+// 仅删除严格验证的旧清单与已提交清单的差集。证据不完整时宁可保留。
+func (s *Service) cleanupCommittedPolicies(ctx context.Context, old savedFile, committed [32]byte) {
+	before, err := nodes.ValidateToolNodes(old.Data)
+	if err != nil {
+		return
+	}
+	data, err := os.ReadFile(old.Path)
+	if err != nil || sha256.Sum256(data) != committed {
+		return
+	}
+	after, err := nodes.ValidateToolNodes(data)
+	if err != nil {
+		return
+	}
+	alive := make(map[string]bool, len(after))
+	for _, n := range after {
+		alive[nodes.IDString(n)] = true
+	}
+	for _, n := range before {
+		id := nodes.IDString(n)
+		if !alive[id] {
+			if _, err := s.db.ExecContext(ctx, "DELETE FROM node_policy WHERE node_id=?", id); err != nil {
+				slog.Warn("清理已提交删除的节点策略失败", "node", id, "err", err)
+			}
+		}
+	}
 }
 
 func (s *Service) rollbackNodeFiles(ctx context.Context, j nodeJournal, b nodeBackup, restart func(context.Context) error) error {

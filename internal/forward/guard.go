@@ -1,12 +1,15 @@
 package forward
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"fmt"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/nodes"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -19,11 +22,9 @@ func checkNodes(rs []Rule, ns []nodes.Node) error {
 		}
 	}
 	for _, n := range ns {
-		for _, span := range nodes.ParsePorts(n) {
-			for p := span[0]; p <= span[1]; p++ {
-				if used[int(p)] {
-					return fmt.Errorf("%w: 节点端口 %d 与转发规则冲突", ErrConflict, p)
-				}
+		if p, ok := nodes.ListenPort(n); ok {
+			if used[int(p)] {
+				return fmt.Errorf("%w: 节点端口 %d 与转发规则冲突", ErrConflict, p)
 			}
 		}
 	}
@@ -70,9 +71,61 @@ func CheckDatabase(ctx context.Context, db *sql.DB, data []byte) error {
 	}
 	return checkNodes(rs, ns)
 }
+
+// Read each kernel socket table once per guard invocation. This snapshot
+// cannot reserve a port against concurrent binds, but never binds it itself.
+type sockets map[int][]net.IP
+
+func readSockets(proto string) (sockets, error) {
+	out := sockets{}
+	for _, suffix := range []string{"", "6"} {
+		f, err := os.Open("/proc/net/" + proto + suffix)
+		if suffix == "6" && os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		scan := bufio.NewScanner(f)
+		if !scan.Scan() {
+			return nil, ErrInvalid
+		}
+		for scan.Scan() {
+			fields := strings.Fields(scan.Text())
+			if len(fields) < 4 {
+				return nil, ErrInvalid
+			}
+			if proto == "tcp" && fields[3] != "0A" {
+				continue
+			}
+			host, port, _ := strings.Cut(fields[1], ":")
+			n, err := strconv.ParseUint(port, 16, 16)
+			if err != nil || len(host) != 8 && len(host) != 32 {
+				return nil, ErrInvalid
+			}
+			ip := make(net.IP, len(host)/2)
+			for i := 0; i < len(host); i += 8 {
+				word, err := strconv.ParseUint(host[i:i+8], 16, 32)
+				if err != nil {
+					return nil, err
+				}
+				binary.NativeEndian.PutUint32(ip[i/2:], uint32(word))
+			}
+			out[int(n)] = append(out[int(n)], ip)
+		}
+		if err := scan.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
 func SystemGuard(panelPort int, path string) func([]Rule) error {
 	return func(rs []Rule) error {
 		active := false
+		tables := map[string]sockets{}
+		checked := map[string]bool{}
+		var local []net.Addr
 		for _, r := range rs {
 			if !r.Enabled {
 				continue
@@ -85,24 +138,52 @@ func SystemGuard(panelPort int, path string) func([]Rule) error {
 			if net.ParseIP(r.ListenIP).To4() == nil {
 				family, key = "6", "/proc/sys/net/ipv6/conf/all/forwarding"
 			}
-			v, err := os.ReadFile(key)
-			if err != nil || strings.TrimSpace(string(v)) != "1" {
-				return fmt.Errorf("%w: IPv%s 转发未启用", ErrInvalid, family)
+			if !checked[key] {
+				v, err := os.ReadFile(key)
+				if err != nil || strings.TrimSpace(string(v)) != "1" {
+					return fmt.Errorf("%w: IPv%s 转发未启用", ErrInvalid, family)
+				}
+				checked[key] = true
 			}
-			addr := net.JoinHostPort(r.ListenIP, fmt.Sprint(r.ListenPort))
-			for _, proto := range strings.Split(r.Protocol, "+") {
-				if proto == "tcp" {
-					l, e := net.Listen(proto+family, addr)
-					if e != nil {
+			ip := net.ParseIP(r.ListenIP)
+			if ip == nil {
+				return ErrInvalid
+			}
+			if !ip.IsUnspecified() {
+				if local == nil {
+					var err error
+					local, err = net.InterfaceAddrs()
+					if err != nil {
+						return err
+					}
+				}
+				found := false
+				for _, addr := range local {
+					if n, ok := addr.(*net.IPNet); ok && n.IP.Equal(ip) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					return ErrConflict
+				}
+			}
+			for _, proto := range strings.Split(strings.ToLower(r.Protocol), "+") {
+				if proto != "tcp" && proto != "udp" {
+					return ErrInvalid
+				}
+				if tables[proto] == nil {
+					var err error
+					tables[proto], err = readSockets(proto)
+					if err != nil {
+						return err
+					}
+				}
+				for _, bound := range tables[proto][r.ListenPort] {
+					// An IPv6 wildcard may also own the IPv4 port (dual stack).
+					if bound.IsUnspecified() && bound.To4() == nil || (bound.To4() == nil) == (ip.To4() == nil) && (ip.IsUnspecified() || bound.IsUnspecified() || ip.Equal(bound)) {
 						return ErrConflict
 					}
-					l.Close()
-				} else {
-					l, e := net.ListenPacket(proto+family, addr)
-					if e != nil {
-						return ErrConflict
-					}
-					l.Close()
 				}
 			}
 		}

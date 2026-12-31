@@ -65,6 +65,10 @@ func TestNodeTransactionDeleteRollbackRetainsPolicyRows(t *testing.T) {
 			if err := panel.UpsertConfig(ctx, want); err != nil {
 				t.Fatal(err)
 			}
+			other := Config{NodeID: "99", Paused: true}
+			if err := panel.UpsertConfig(ctx, other); err != nil {
+				t.Fatal(err)
+			}
 			var restarts int
 			restart := func(ctx context.Context) error {
 				restarts++
@@ -93,6 +97,9 @@ func TestNodeTransactionDeleteRollbackRetainsPolicyRows(t *testing.T) {
 			got, err := panel.GetConfig(ctx, "1")
 			if err != nil {
 				t.Fatal(err)
+			}
+			if unrelated, err := panel.GetConfig(ctx, "99"); err != nil || unrelated != other {
+				t.Fatalf("unrelated policy changed: %+v %v", unrelated, err)
 			}
 			if (got == want) == successful {
 				t.Fatalf("wrong post-completion policy: %+v", got)

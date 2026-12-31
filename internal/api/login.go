@@ -1,6 +1,7 @@
 package api
 
 import (
+	"container/list"
 	"io"
 	"net"
 	"net/http"
@@ -28,6 +29,7 @@ const (
 )
 
 type loginFailState struct {
+	elem  *list.Element
 	count int
 	last  time.Time
 }
@@ -36,6 +38,7 @@ var (
 	loginFailMu sync.Mutex
 	loginFails  = map[string]*loginFailState{}
 	loginLastGC time.Time
+	loginOrder  sourceOrder
 )
 
 // loginClientKey 取来源标识。刻意只用 RemoteAddr 的 IP 部分，不信任
@@ -64,26 +67,57 @@ func loginThrottle(key string, now time.Time) time.Duration {
 	return loginFailDelay
 }
 
-func loginRecordFail(key string, now time.Time) {
+// 记账与节流判定共用一把锁，避免两步之间的并发淘汰。
+func loginRecordFail(key string, now time.Time) bool {
 	loginFailMu.Lock()
 	defer loginFailMu.Unlock()
 	gcLoginFailsLocked(now)
-	st, ok := loginFails[key]
-	if !ok || now.Sub(st.last) > loginFailWindow {
+	st := loginFails[key]
+	if st == nil {
 		if len(loginFails) >= loginFailMaxLen {
-			return // 表已满：放弃记录而不是无界增长（失败仍会被拒绝）
+			loginOrder.expire(func(k string) bool { return now.Sub(loginFails[k].last) > loginFailWindow }, func(k string) { delete(loginFails, k) })
 		}
-		loginFails[key] = &loginFailState{count: 1, last: now}
-		return
+		if len(loginFails) >= loginFailMaxLen {
+			e := loginOrder.single.Back()
+			if e == nil {
+				e = loginOrder.protected.Back()
+				// 不淘汰已封禁来源；极端饱和时仍对错误凭据返回 429。
+				if e == nil {
+					return true
+				}
+			}
+			loginOrder.remove(e)
+			delete(loginFails, e.Value.(string))
+		}
+		st = &loginFailState{}
+		loginFails[key] = st
 	}
-	st.count++
-	st.last = now
+	if now.Sub(st.last) > loginFailWindow {
+		st.count = 0
+	}
+	if st.count < loginFailBurst {
+		st.count++
+	}
+	if now.After(st.last) {
+		st.last = now
+	}
+	q := &loginOrder.single
+	if st.count >= loginFailBurst {
+		q = &loginOrder.banned
+	} else if st.count > 1 {
+		q = &loginOrder.protected
+	}
+	st.elem = loginOrder.touch(key, st.elem, q)
+	return st.count >= loginFailBurst
 }
 
 func loginRecordSuccess(key string) {
 	loginFailMu.Lock()
 	defer loginFailMu.Unlock()
-	delete(loginFails, key)
+	if st := loginFails[key]; st != nil {
+		loginOrder.remove(st.elem)
+		delete(loginFails, key)
+	}
 }
 
 // gcLoginFailsLocked 清理过期条目（调用方持锁）。
@@ -98,6 +132,7 @@ func gcLoginFailsLocked(now time.Time) {
 	loginLastGC = now
 	for k, st := range loginFails {
 		if now.Sub(st.last) > loginFailWindow {
+			loginOrder.remove(st.elem)
 			delete(loginFails, k)
 		}
 	}
@@ -187,9 +222,9 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request, route string
 	// 失败：先记账。达到阈值后**直接拒绝**，不再 sleep 占住连接——旧实现每个
 	// 失败请求各占一个 goroutine + 连接 2s，并发喷洒可撑满连接表（安全测试 F5）。
 	// 成功路径不受影响（见上面的注释），正常用户手滑几次仍回登录页。
-	loginRecordFail(key, now)
+	throttled := loginRecordFail(key, now)
 	auditEvent(r, "login_failure", "failure")
-	if loginThrottle(key, now) > 0 {
+	if throttled {
 		auditEvent(r, "login_throttled", "rejected", "error_code", codeRateLimited)
 		w.Header().Set("Retry-After", strconv.Itoa(int(loginFailWindow/time.Second)))
 		s.sendText(w, r, http.StatusTooManyRequests, "too many login attempts")

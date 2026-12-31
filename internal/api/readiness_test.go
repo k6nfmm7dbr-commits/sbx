@@ -22,7 +22,9 @@ func TestReadinessWaitsForPolicy(t *testing.T) {
 	if err := pol.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	probe(200, `{"collector_ok":false,"policy_ok":true,"ready":true}`)
+	probe(503, `{"collector_ok":false,"policy_ok":true,"ready":false}`)
+	s.src = &fakeSource{backend: "nft", lastOK: time.Now().Add(-time.Hour).Unix()}
+	probe(503, `{"collector_ok":false,"policy_ok":true,"ready":false}`)
 	s.src = &fakeSource{backend: "nft", lastOK: time.Now().Unix()}
 	probe(200, `{"collector_ok":true,"policy_ok":true,"ready":true}`)
 }

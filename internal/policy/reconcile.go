@@ -38,7 +38,7 @@ var procSource = connection.NodeRemoteIPsSplit
 func (s *Service) reconcile(ctx context.Context) error {
 	return s.withWriter(ctx, func() error {
 		// A candidate pair is authoritative only to the transaction and pre-start
-		// hook. Background writers cannot overwrite policy or prune against it.
+		// hook. Background writers cannot overwrite policy.
 		if s.TransitionPending() {
 			return nil
 		}
@@ -46,7 +46,7 @@ func (s *Service) reconcile(ctx context.Context) error {
 	})
 }
 
-func (s *Service) reconcileLocked(ctx context.Context, prune bool) error {
+func (s *Service) reconcileLocked(ctx context.Context, background bool) error {
 	nodeList, err := nodes.LoadManagedNodes(s.nodesFile)
 	if err != nil {
 		// 关键：不调用 applyEnforcement，不清空 states —— 上一轮阻断继续有效。
@@ -61,11 +61,7 @@ func (s *Service) reconcileLocked(ctx context.Context, prune bool) error {
 	for _, n := range nodeList {
 		alive[nodes.IDString(n)] = true
 	}
-	// 节点删除走 nodes CLI 的 candidate/commit，不经过 DeleteNode → 清孤儿行。
-	if prune {
-		s.purgeOrphanConfigs(ctx, alive, cfgs)
-	}
-
+	// 列表缺失不是永久删除的凭据；这里只清理运行时状态，不写 node_policy。
 	now := s.now()
 
 	// ---- IP 采集：conntrack 主 + /proc 回退 ----
@@ -147,18 +143,27 @@ func (s *Service) reconcileLocked(ctx context.Context, prune bool) error {
 		newActiveIPs[id] = activeIPs
 	}
 
-	// 清理已删除节点的运行时状态（flows 由 buildActivity 的 GC 兜底）。
+	// 清理已删除节点的运行时状态（不等待 flow idle 超时）。
+	removed := false
 	for id := range s.ipStates {
 		if !alive[id] {
+			removed = true
 			delete(s.ipStates, id)
 		}
 	}
 
+	if removed {
+		for k := range s.flows {
+			if !alive[k.nodeID] {
+				delete(s.flows, k)
+			}
+		}
+	}
 	// 生成并应用 nft 规则（只影响达限节点）。
 	// enforceErr 不阻断状态发布：nft 应用暂时失败（权限/瞬时错误）时面板
 	// 必须照常显示真实用量，并把错误如实呈现（policy_error），
 	// 而不是让 states 永远为空、UI 全显示「不限」。
-	enforceErr := s.enforcePolicy(ctx, pausedNodes, ipBlocked, rateLimited, nodeList, !prune)
+	enforceErr := s.enforcePolicy(ctx, pausedNodes, ipBlocked, rateLimited, nodeList, !background)
 
 	newErr := ""
 	if enforceErr != nil {
@@ -174,12 +179,13 @@ func (s *Service) reconcileLocked(ctx context.Context, prune bool) error {
 		!sameNodeIPSnapshots(s.ipSnaps, newSnaps) ||
 		!sameStringSlices(s.activeIPs, newActiveIPs) ||
 		!sameIntMap(s.activeTCP, newActiveTCP)
-	s.states = newStates
+
 	s.ipSnaps = newSnaps
 	s.activeIPs = newActiveIPs
 	s.activeTCP = newActiveTCP
 	s.ready = true
 	if changed {
+		s.states = newStates
 		s.version++
 	}
 	s.lastErr = newErr
@@ -188,7 +194,7 @@ func (s *Service) reconcileLocked(ctx context.Context, prune bool) error {
 	if changed {
 		s.signalNotify()
 	}
-	if !prune && errors.Is(enforceErr, errProvinceUnavailable) {
+	if !background && errors.Is(enforceErr, errProvinceUnavailable) {
 		// Verified fail-closed rules are safe for startup and unrelated writes.
 		return nil
 	}
@@ -319,7 +325,6 @@ func (s *Service) processNode(
 		}
 		// 只有 granted（allowSet，含 provisional）进入 nft；Rejected 永不进入。
 		// 返回 allowSet（非 nil）供 reconcile 上层构建 ipBlocked map。
-		_ = allowSet
 	}
 
 	snap, activeIPs := buildNodeSnapshots(id, ipState)
@@ -375,24 +380,43 @@ func (s *Service) refreshSelfIPs(now time.Time) {
 //
 //     全局探测仍保留，但只用于打一次提示日志（告诉用户开 sysctl 更精确）。
 //
-// activityPortIndex 返回当前 nodes.json 的端口归属索引。strict loader 命中时会复用
-// 同一个不可变 []Node 底层数组，因此可以用首元素地址 + 长度判断输入是否未变；
-// 文件原子替换后 loader 产生新 slice，自动重建。该索引只由 runMu 下的 reconcile
-// 调用，字段无需额外锁。
+// ListenPort 和 IDString 只依赖这两个标量。按顺序精确比较，不依赖切片地址。
+type activityKey struct {
+	id   string
+	port int64
+}
+
+// 节点模型仅允许单个端口，非法值归一为 0。
+func activityNodeKey(n nodes.Node) activityKey {
+	k := activityKey{id: nodes.IDString(n)}
+	k.port, _ = nodes.ListenPort(n)
+	return k
+}
+
 func (s *Service) activityPortIndex(list []nodes.Node) map[int]string {
-	if len(list) == len(s.activityNodes) && (len(list) == 0 || &list[0] == &s.activityNodes[0]) {
-		return s.activityPortNode
-	}
-	portNode := make(map[int]string, len(list))
-	for _, n := range list {
-		id := nodes.IDString(n)
-		for _, r := range nodes.ParsePorts(n) {
-			for p := int(r[0]); p <= int(r[1]); p++ {
-				portNode[p] = id
+	if len(list) == len(s.activityNodes) && s.activityPortNode != nil {
+		hit := true
+		for i, n := range list {
+			key := s.activityNodes[i]
+			if key != activityNodeKey(n) {
+				hit = false
+				break
 			}
 		}
+		if hit {
+			return s.activityPortNode
+		}
 	}
-	s.activityNodes = list
+	keys := make([]activityKey, len(list))
+	portNode := make(map[int]string, len(list))
+	for i, n := range list {
+		key := activityNodeKey(n)
+		keys[i] = key
+		if key.port != 0 {
+			portNode[int(key.port)] = key.id
+		}
+	}
+	s.activityNodes = keys
 	s.activityPortNode = portNode
 	return portNode
 }

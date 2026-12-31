@@ -55,10 +55,8 @@ func genPolicyNFT(pausedPorts map[int64]bool, ipLimits map[string]map[string]boo
 	portToID := map[int64]string{}
 	for _, n := range list {
 		id := nodes.IDString(n)
-		for _, r := range nodes.ParsePorts(n) {
-			for p := r[0]; p <= r[1]; p++ {
-				portToID[p] = id
-			}
+		if p, ok := nodes.ListenPort(n); ok {
+			portToID[p] = id
 		}
 	}
 	// 输出必须确定性：map 迭代顺序随机会让相同输入产出不同脚本文本，
@@ -316,14 +314,12 @@ func (s *Service) enforcePolicy(ctx context.Context, pausedNodes map[string]bool
 		if !paused && (!rate || mbps <= 0) {
 			continue
 		}
-		for _, r := range nodes.ParsePorts(n) {
-			for p := r[0]; p <= r[1]; p++ {
-				if paused {
-					pausedPorts[p] = true
-				}
-				if rate && mbps > 0 {
-					ratePorts[p] = mbps
-				}
+		if p, ok := nodes.ListenPort(n); ok {
+			if paused {
+				pausedPorts[p] = true
+			}
+			if rate && mbps > 0 {
+				ratePorts[p] = mbps
 			}
 		}
 	}
@@ -401,8 +397,8 @@ func nodesShape(list []nodes.Node) string {
 	parts := make([]string, 0, len(list))
 	for _, n := range list {
 		ports := make([]string, 0, 2)
-		for _, r := range nodes.ParsePorts(n) {
-			ports = append(ports, fmt.Sprintf("%d-%d", r[0], r[1]))
+		if port, ok := nodes.ListenPort(n); ok {
+			ports = append(ports, fmt.Sprintf("%d-%d", port, port))
 		}
 		sort.Strings(ports)
 		parts = append(parts, nodes.IDString(n)+"="+strings.Join(ports, ","))

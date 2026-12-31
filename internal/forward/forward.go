@@ -4,9 +4,10 @@ package forward
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"strings"
@@ -16,19 +17,21 @@ import (
 )
 
 type Rule struct {
-	ResolvedIP string  `json:"resolved_ip,omitempty"`
-	Policy     *Policy `json:"policy"`
-	ID         int64   `json:"id"`
-	Name       string  `json:"name"`
-	Protocol   string  `json:"protocol"`
-	ListenIP   string  `json:"listen_host"`
-	ListenPort int     `json:"listen_port"`
-	TargetIP   string  `json:"target_host"`
-	TargetPort int     `json:"target_port"`
-	Enabled    bool    `json:"enabled"`
+	PolicyInvalid bool    `json:"policy_invalid,omitempty"`
+	ResolvedIP    string  `json:"resolved_ip,omitempty"`
+	Policy        *Policy `json:"policy"`
+	ID            int64   `json:"id"`
+	Name          string  `json:"name"`
+	Protocol      string  `json:"protocol"`
+	ListenIP      string  `json:"listen_host"`
+	ListenPort    int     `json:"listen_port"`
+	TargetIP      string  `json:"target_host"`
+	TargetPort    int     `json:"target_port"`
+	Enabled       bool    `json:"enabled"`
 }
 
 var (
+	ErrApply    = errors.New("forwarding nft apply failed")
 	ErrInvalid  = errors.New("invalid forwarding rule")
 	ErrConflict = errors.New("port forwarding conflict")
 	ErrNotFound = errors.New("forwarding rule not found")
@@ -78,6 +81,15 @@ func New(db *sql.DB, apply Applier) (*Store, error) {
 			return nil, e
 		}
 	}
+	// A committed intent survives a crash between nft submission and COMMIT.
+	// The committed rule table is always the recovery image.
+	if _, e = db.Exec(`CREATE TABLE IF NOT EXISTS sbx_forward_pending (id INTEGER PRIMARY KEY CHECK(id=1))`); e != nil {
+		return nil, e
+	}
+	if e = db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sbx_forward_pending)`).Scan(&exists); e != nil {
+		return nil, e
+	}
+	s.unavailable.Store(exists)
 	return s, nil
 }
 func Validate(r Rule) error {
@@ -110,14 +122,16 @@ func (s *Store) List(ctx context.Context) ([]Rule, error) {
 	rs, err := list(ctx, s.db)
 	m := s.currentDNS()
 	for i, r := range rs {
-		if r.Enabled {
+		if r.PolicyInvalid {
+			rs[i].Enabled = false
+		} else if r.Enabled {
 			rs[i].ResolvedIP = m[r.dnsKey()]
 		}
 	}
 	return rs, err
 }
 func list(ctx context.Context, q reader) ([]Rule, error) {
-	rows, e := q.QueryContext(ctx, `SELECT id,name,protocol,listen_ip,listen_port,target_ip,target_port,enabled,policy FROM sbx_forward ORDER BY id`)
+	rows, e := q.QueryContext(ctx, `SELECT id,name,protocol,listen_ip,listen_port,target_ip,target_port,enabled,coalesce(policy,'null') FROM sbx_forward ORDER BY id`)
 	if e != nil {
 		return nil, e
 	}
@@ -131,14 +145,11 @@ func list(ctx context.Context, q reader) ([]Rule, error) {
 			return nil, e
 		}
 		r.Enabled = en != 0
-		if json.Unmarshal([]byte(raw), &r.Policy) != nil || r.Policy == nil {
-			return nil, ErrInvalid
+		if !decodePolicy(&r, raw) {
+			r.PolicyInvalid = true
+			r.Policy = nil
+			slog.Warn("隔离无效转发策略", "rule_id", r.ID)
 		}
-		p, e := policyFor(r)
-		if e != nil {
-			return nil, e
-		}
-		r.Policy = &p
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -154,6 +165,10 @@ func conflict(a, b Rule) bool {
 func (s *Store) applyRules(ctx context.Context, rs []Rule, m answers) error {
 	rs = append([]Rule(nil), rs...)
 	for i, r := range rs {
+		if r.PolicyInvalid {
+			rs[i].Enabled = false
+			continue
+		}
 		if !r.Enabled {
 			continue
 		}
@@ -183,25 +198,27 @@ func (s *Store) applyRules(ctx context.Context, rs []Rule, m answers) error {
 	c, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	err := s.apply.Apply(c, rs)
-	if err == nil {
-		s.active = false
-		for _, r := range rs {
-			if r.Enabled {
-				s.active = true
-			}
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrApply, err)
+	}
+	s.active = false
+	for _, r := range rs {
+		if r.Enabled {
+			s.active = true
+			break
 		}
 	}
-	return err
+	return nil
 }
+
+const clearPending = `DELETE FROM sbx_forward_pending`
+
 func (s *Store) Ready() bool { return !s.unavailable.Load() }
 func (s *Store) Restore(ctx context.Context) error {
-	err := s.refresh(ctx, true)
-	if err != nil {
-		s.unavailable.Store(true)
-	}
-	return err
+	return s.refresh(ctx, true)
 }
 func (s *Store) change(ctx context.Context, idHint int64, edit *Rule, on bool, query string, args ...any) (int64, error) {
+	repair := false
 	version := s.dns.Load()
 	preview, e := list(ctx, s.db)
 	if e != nil {
@@ -212,7 +229,15 @@ func (s *Store) change(ctx context.Context, idHint int64, edit *Rule, on bool, q
 	} else {
 		for i, r := range preview {
 			if r.ID == idHint {
+				if r.PolicyInvalid && (on || edit != nil && edit.Policy == nil) {
+					return 0, ErrInvalid
+				}
 				if edit != nil {
+					repair = r.PolicyInvalid
+					if repair {
+						preview[i].Enabled = false
+					}
+					preview[i].PolicyInvalid = false
 					preview[i].ListenIP = edit.ListenIP
 					preview[i].TargetIP = edit.TargetIP
 				} else {
@@ -236,11 +261,44 @@ func (s *Store) change(ctx context.Context, idHint int64, edit *Rule, on bool, q
 			s.samplingOK = false
 		}
 	}
-	tx, e := s.db.BeginTx(ctx, nil)
+	// Pin SQLite so a failed COMMIT (e.g. deferred constraint) can be
+	// rolled back on the same connection before re-reading committed rules.
+	tx, e := s.db.Conn(ctx)
 	if e != nil {
 		return 0, e
 	}
-	defer tx.Rollback()
+	defer tx.Close()
+	if _, e = tx.ExecContext(ctx, `INSERT OR IGNORE INTO sbx_forward_pending VALUES(1)`); e != nil {
+		return 0, e
+	}
+	finished := false
+	rollback := func(rc context.Context) error {
+		finished = true
+		_, err := tx.ExecContext(rc, "ROLLBACK")
+		// SQLite may have already rolled back an interrupted transaction.
+		if err != nil && !strings.Contains(err.Error(), "no transaction is active") {
+			s.unavailable.Store(true)
+			// Never return an open transaction to the pool.
+			tx.Raw(func(any) error { return driver.ErrBadConn })
+			return err
+		}
+		return nil
+	}
+	defer func() {
+		if finished {
+			return
+		}
+		rc, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if rollback(rc) == nil && s.Ready() {
+			if _, err := tx.ExecContext(rc, clearPending); err != nil {
+				s.unavailable.Store(true)
+			}
+		}
+	}()
+	if _, e = tx.ExecContext(ctx, "BEGIN IMMEDIATE"); e != nil {
+		return 0, e
+	}
 	res, e := tx.ExecContext(ctx, query, args...)
 	if e != nil {
 		return 0, e
@@ -252,24 +310,54 @@ func (s *Store) change(ctx context.Context, idHint int64, edit *Rule, on bool, q
 	if n == 0 {
 		return 0, ErrNotFound
 	}
+	if repair {
+		if _, e = tx.ExecContext(ctx, `UPDATE sbx_forward SET enabled=0 WHERE id=?`, idHint); e != nil {
+			return 0, e
+		}
+	}
 	id, _ := res.LastInsertId()
 	rs, e := list(ctx, tx)
 	if e != nil {
 		return 0, e
 	}
-	if e = s.applyRules(ctx, rs, next); e != nil {
+	if idHint == 0 && edit != nil {
+		idHint = id
+	}
+	for _, r := range rs {
+		if r.ID == idHint && r.PolicyInvalid && (edit != nil || on) {
+			return 0, ErrInvalid
+		}
+	}
+	if _, e = tx.ExecContext(ctx, clearPending); e != nil {
 		return 0, e
 	}
-	if e = tx.Commit(); e != nil {
+	if e = s.applyRules(ctx, rs, next); e != nil {
+		if errors.Is(e, ErrApply) {
+			s.unavailable.Store(true)
+		}
+		return 0, e
+	}
+	if _, e = tx.ExecContext(ctx, "COMMIT"); e != nil {
+		s.unavailable.Store(true)
 		rc, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		old, err := s.List(rc)
+		if err := rollback(rc); err != nil {
+			return 0, errors.Join(e, err)
+		}
+		old, err := list(rc, tx)
 		if err == nil {
 			err = s.applyRules(rc, old, previous)
 		}
-		s.unavailable.Store(err != nil)
+		if err == nil {
+			_, err = tx.ExecContext(rc, clearPending)
+		}
+		if err == nil {
+			s.dns.Store(&previous)
+			s.unavailable.Store(false)
+		}
 		return 0, errors.Join(e, err)
 	}
+	finished = true
 	s.dns.Store(&next)
 	s.unavailable.Store(false)
 	return id, nil
@@ -281,6 +369,7 @@ func (s *Store) Create(ctx context.Context, r Rule) (Rule, error) {
 	r.Protocol = strings.ToLower(r.Protocol)
 	r.ID = 0
 	r.ResolvedIP = ""
+	r.PolicyInvalid = false
 	id, e := s.change(ctx, 0, &r, false, `INSERT INTO sbx_forward(name,protocol,listen_ip,listen_port,target_ip,target_port,enabled,policy) VALUES(?,?,?,?,?,?,?,?)`, r.Name, r.Protocol, r.ListenIP, r.ListenPort, r.TargetIP, r.TargetPort, r.Enabled, encode(r.Policy))
 	r.ID = id
 	return r, e
@@ -291,6 +380,7 @@ func (s *Store) Update(ctx context.Context, r Rule) (Rule, error) {
 	}
 	r.Protocol = strings.ToLower(r.Protocol)
 	r.ResolvedIP = ""
+	r.PolicyInvalid = false
 	if r.ID <= 0 {
 		return r, ErrNotFound
 	}
@@ -314,6 +404,10 @@ func (s *Store) SetEnabled(ctx context.Context, id int64, on bool) error {
 func RenderNFT(rs []Rule) string {
 	rs = append([]Rule(nil), rs...)
 	for i, r := range rs {
+		if r.PolicyInvalid {
+			rs[i].Enabled = false
+			continue
+		}
 		if r.Enabled {
 			var err error
 			rs[i], err = numeric(r)

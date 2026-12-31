@@ -17,7 +17,7 @@ package policy
 import (
 	"context"
 	"database/sql"
-	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -70,7 +70,7 @@ type Service struct {
 	policyConf string
 	nodesFile  string // 节点文件路径；默认 appDir/nodes.json，须与 panel.json 的 nodes_file 一致
 
-	runMu   sync.Mutex   // 串行化 reconcile；同时保护 ipStates / flows
+	runMu   writerMutex  // 串行化 reconcile；同时保护 ipStates / flows
 	mu      sync.RWMutex // 保护下列「已发布」内存态
 	states  map[string]State
 	ready   bool
@@ -117,10 +117,8 @@ type Service struct {
 	conntrack      func(path string) connection.ConntrackResult
 	remoteIPs      func(list []nodes.Node) (map[string]connection.RemoteIPSet, bool, error)
 
-	// 节点端口归属索引：nodes.json 未变化时跨 reconcile 复用，避免每秒重新
-	// ParsePorts + 构造 port→node map。activityNodes 指向 strict loader 的共享
-	// 不可变 slice；原子替换得到新 slice 时指针变化，自动失效。
-	activityNodes    []nodes.Node
+	// 仅在 runMu 下使用；保存独立的有序内容键，不持有调用方的节点 map。
+	activityNodes    []activityKey
 	activityPortNode map[int]string
 
 	// 节点 ID→端口形态摘要缓存（nodesShape）；身份标记独立于 activityNodes，
@@ -316,15 +314,24 @@ func (s *Service) Subscribe() (<-chan struct{}, func()) {
 	}
 }
 
-// Snapshot 返回策略状态快照。ready=false 表示尚未完成首次 reconcile。
-func (s *Service) Snapshot() (map[string]State, bool) {
+// StateView 只暴露值查询。发布后的 map 不再修改，允许跨轮次持有视图。
+type StateView struct{ states map[string]State }
+
+func (v StateView) Lookup(id string) (State, bool) {
+	st, ok := v.states[id]
+	return st, ok
+}
+
+func (s *Service) StateView() (StateView, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make(map[string]State, len(s.states))
-	for k, v := range s.states {
-		out[k] = v
-	}
-	return out, s.ready
+	return StateView{s.states}, s.ready
+}
+
+// Snapshot 返回调用方可修改的副本。只读热路径请使用 StateView。
+func (s *Service) Snapshot() (map[string]State, bool) {
+	v, ready := s.StateView()
+	return maps.Clone(v.states), ready
 }
 
 // Version 返回策略快照版本号：每次 reconcile 发布新快照时自增。
@@ -364,14 +371,6 @@ func (s *Service) ActiveIPs(nodeID string) []string {
 	out := make([]string, len(ips))
 	copy(out, ips)
 	return out
-}
-
-// buildActiveIPsLocked 在 runMu 下由 reconcile 调用，生成某节点的在线 IP 有序列表
-// （非 provisional 的 granted slot，按最近活跃时间倒序、同刻按 IP 升序）。
-// 生产路径由 buildNodeSnapshots 单遍构造；此包装保留给测试/诊断。
-func buildActiveIPsFromState(st *NodeIPState) []string {
-	_, ips := buildNodeSnapshots("", st)
-	return ips
 }
 
 // flowKey 标识一条 conntrack flow；结构化字段避免每轮字符串拼接分配。
@@ -618,60 +617,4 @@ func (s *Service) UpsertConfig(ctx context.Context, c Config) error {
 			"rate_limit_enabled=excluded.rate_limit_enabled,rate_limit_mbps=excluded.rate_limit_mbps",
 		c.NodeID, paused, ile, c.IPLimitMax, rle, c.RateLimitMbps)
 	return err
-}
-
-// DeleteNode 清理某节点的全部策略状态（配置 + slot + observed + rejected + flow + nft 对象）。
-func (s *Service) DeleteNode(ctx context.Context, nodeID string) error {
-	if _, err := s.db.ExecContext(ctx, "DELETE FROM node_policy WHERE node_id=?", nodeID); err != nil {
-		return err
-	}
-	// ipStates / flows 是 reconcile 私有工作区 → 必须在 runMu 下改；
-	// states / ipSnaps / activeIPs 是已发布快照 → 必须在 mu 下改。
-	s.runMu.Lock()
-	delete(s.ipStates, nodeID)
-	// flow tracker 按结构化 nodeID 键逐条清除。
-	for k := range s.flows {
-		if k.nodeID == nodeID {
-			delete(s.flows, k)
-		}
-	}
-	delete(s.appliedPaused, nodeID)
-	delete(s.appliedIPLimit, nodeID)
-	delete(s.appliedRate, nodeID)
-	s.mu.Lock()
-	_, hadState := s.states[nodeID]
-	_, hadIPs := s.ipSnaps[nodeID]
-	delete(s.states, nodeID)
-	delete(s.ipSnaps, nodeID)
-	delete(s.activeIPs, nodeID)
-	delete(s.activeTCP, nodeID)
-	if hadState || hadIPs {
-		s.version++
-	}
-	s.mu.Unlock()
-	if hadState || hadIPs {
-		s.signalNotify()
-	}
-	s.runMu.Unlock()
-	// reconcile 会重建 nft（该节点已不在 list，规则自然清除）。
-	return s.reconcile(ctx)
-}
-
-// PurgeOrphanConfigs 删除 node_policy 中已不存在节点的孤儿行。
-// 节点删除走 nodes CLI 的 candidate/commit 流程，不经过 DeleteNode，
-// 因此需要在 reconcile 时按当前节点集合做一次清理（NextID 单调不复用，
-// 孤儿行不会串到新节点，但会无界累积）。
-func (s *Service) purgeOrphanConfigs(ctx context.Context, alive map[string]bool, cfgs map[string]Config) {
-	for id := range cfgs {
-		if alive[id] {
-			continue
-		}
-		if _, err := s.db.ExecContext(ctx,
-			"DELETE FROM node_policy WHERE node_id=?", id); err != nil {
-			slog.Warn("清理孤儿策略配置失败", "node", id, "err", err)
-			continue
-		}
-		delete(cfgs, id)
-		slog.Info("已清理孤儿策略配置", "node", id)
-	}
 }

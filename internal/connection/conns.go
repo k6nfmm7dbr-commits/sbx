@@ -138,8 +138,8 @@ func compileNodePortOwners(list []nodes.Node) (map[int][]int, []nodePortInfo, er
 	owners := make(map[int][]int, len(list))
 	infos := make([]nodePortInfo, len(list))
 	for i, n := range list {
-		ranges := nodes.ParsePorts(n)
-		if len(ranges) == 0 {
+		port, ok := nodes.ListenPort(n)
+		if !ok {
 			return nil, nil, fmt.Errorf("节点端口非法")
 		}
 		info := nodePortInfo{id: nodes.IDString(n)}
@@ -152,11 +152,7 @@ func compileNodePortOwners(list []nodes.Node) (map[int][]int, []nodePortInfo, er
 			}
 		}
 		infos[i] = info
-		for _, r := range ranges {
-			for p := r[0]; p <= r[1]; p++ {
-				owners[int(p)] = append(owners[int(p)], i)
-			}
-		}
+		owners[int(port)] = append(owners[int(port)], i)
 	}
 	return owners, infos, nil
 }

@@ -1576,7 +1576,7 @@ async function forwardLoad(){
     if(!forwarding.rows.length){box.innerHTML=v.applied===false?'转发规则同步失败，内核状态待核对':'<div class="empty-state">暂无转发规则<br><small>添加一条规则开始转发</small></div>';return;}
     box.innerHTML=forwarding.rows.map(r=>{
       const id=r.id,s=v.stats?.[id],ips=v.online && (v.online[id]||[]),on=r.enabled!==false,p=r.policy||{};
-      const status=v.applied===false?'同步失败':!on?'已停用':'已启用';
+      const status=r.policy_invalid?'策略损坏 · 已隔离':v.applied===false?'同步失败':!on?'已停用':'已启用';
       const stats=s?['today','yesterday','total'].map((key,i)=>{
         const d=s[key];return `<span>${['今日','昨日','累计'][i]}<b>${d?fmtBytes(d.up+d.down):'—'}</b></span>`;
       }).join(''):'';
@@ -1587,7 +1587,7 @@ async function forwardLoad(){
         ${limits?`<p class="hint">${esc(limits)}</p>`:''}
         ${s?`<div class="forward-stats">${stats}</div><div class="forward-rate"><span class="up">↑ ${fmtRate(s.rate_up)}</span> <span class="down">↓ ${fmtRate(s.rate_down)}</span></div>`:'<p class="hint">流量统计不可用</p>'}
         ${ips?`<details ${expanded.has(String(id))?'open':''}><summary>在线 IP · ${ips.length}　连接 · ${ips.reduce((n,x)=>n+x.tcp+x.udp,0)}</summary>${ips.map(x=>`<div class="forward-peer">${esc(x.ip)} ${esc(x.province)}<small>TCP ${esc(x.tcp)} · UDP ${esc(x.udp)}</small></div>`).join('')||'暂无连接'}</details>`:'<p class="hint">在线 IP 不可用</p>'}
-        <div class="forward-actions"><label class="switch-row compact"><span class="status-text">${status}</span><input class="sw-input forward-toggle" type="checkbox" ${on?'checked':''} aria-label="启停规则"><span class="sw"></span></label><button class="btn ghost forward-edit">编辑</button><button class="btn ghost danger forward-delete">删除</button></div></article>`;
+        <div class="forward-actions"><label class="switch-row compact"><span class="status-text">${status}</span><input class="sw-input forward-toggle" ${r.policy_invalid?'disabled':''} type="checkbox" ${on?'checked':''} aria-label="启停规则"><span class="sw"></span></label><button class="btn ghost forward-edit">编辑</button><button class="btn ghost danger forward-delete">删除</button></div></article>`;
     }).join('');
   }catch(e){if(seq===forwarding.seq)forwardField('list').textContent='加载失败：'+e.message;}
 }
@@ -1597,6 +1597,7 @@ function forwardOpen(r) {
   form.reset();
   form.querySelector('[role=alert]').textContent = '';
   const p=r?.policy||{};
+  if(r?.policy_invalid)form.querySelector('[role=alert]').textContent='旧策略损坏，规则已隔离。请重新配置访问控制，确认后再启用。';
   for(const [key,value] of Object.entries({name:r?.name,mode:p.mode||'all',max:p.max_ips,cidrs:(p.cidrs||[]).join('\n'),up:p.up_mbps,down:p.down_mbps}))forwardField(key).value=value||'';
   const selected=p.provinces||[];
   forwardField('provinces').innerHTML=Array.from(new Set([...(forwarding.provinces||[]),...selected]),x=>`<label><input type="checkbox" value="${esc(x)}" ${selected.includes(x)?'checked':''}>${esc(x)}</label>`).join('')||'暂无可用省份';
@@ -1630,7 +1631,7 @@ async function forwardWrite(path, method, body) {
   if (!res.ok) {
     const reason = await res.json().catch(()=>({}));
     const messages = {400:'请检查目标域名、地址族、端口及系统转发开关',401:'登录已过期，请重新登录',403:'请求来源校验失败',404:'规则或接口不存在，请刷新',409:'端口已占用或与面板、节点、已有转发冲突',500:'转发规则应用失败，请检查 nftables'};
-    throw Error(((res.status===400 && reason.error) || messages[res.status] || reason.error || '请求失败')+'（HTTP '+res.status+'）');
+    throw Error((((res.status===400 || reason.error_code) && reason.error) || messages[res.status] || reason.error || '请求失败')+'（HTTP '+res.status+'）');
   }
 }
 function bindForwarding() {

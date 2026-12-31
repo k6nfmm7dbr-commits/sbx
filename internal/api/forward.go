@@ -7,6 +7,7 @@ import (
 	"github.com/k6nfmm7dbr-commits/sbx/internal/forward"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/geo"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/nodes"
+	"github.com/k6nfmm7dbr-commits/sbx/internal/policy"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -21,6 +22,10 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 		s.sendJSON(w, r, 503, map[string]string{"error": "forward unavailable"})
 		return
 	}
+	if r.Method == http.MethodHead {
+		r = r.Clone(r.Context())
+		r.Method = http.MethodGet
+	}
 	if r.Method != http.MethodGet {
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
@@ -31,6 +36,10 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer lock.Close()
+		if s.policy != nil && s.policy.TransitionPending() {
+			s.sendJSON(w, r, http.StatusConflict, map[string]string{"error": policy.ErrTransitionPending.Error(), "error_code": "transition_pending"})
+			return
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, 8192)
 	}
 	p := strings.TrimPrefix(r.URL.Path, "/api/port-forwards")
@@ -63,7 +72,7 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 		case http.MethodGet:
 			rows, e := s.forward.List(r.Context())
 			if e != nil {
-				s.sendJSON(w, r, 500, map[string]string{"error": "list failed"})
+				s.sendJSON(w, r, 500, map[string]string{"error": "读取转发规则失败"})
 				return
 			}
 			if r.URL.Query().Get("view") == "selector" {
@@ -78,7 +87,7 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 				online = nil
 			}
 			state := nodes.LoadState(nodes.NewStore().StatePath())
-			s.sendJSON(w, r, 200, map[string]any{"rules": rows, "stats": stats, "online": online, "provinces": geo.Names(), "applied": s.forward.Ready(), "public_ipv4": forwardIP(state["host"], false), "public_ipv6": forwardIP(state["host6"], true)})
+			s.sendJSON(w, r, 200, map[string]any{"rules": rows, "stats": stats, "online": online, "online_ok": err == nil, "provinces": geo.Names(), "applied": s.forward.Ready(), "public_ipv4": forwardIP(state["host"], false), "public_ipv6": forwardIP(state["host6"], true)})
 		case http.MethodPost:
 			var x forward.Rule
 			if json.NewDecoder(r.Body).Decode(&x) != nil {
@@ -93,25 +102,29 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 			}
 			s.sendJSON(w, r, 200, v)
 		default:
-			s.sendJSON(w, r, 405, nil)
+			s.sendJSON(w, r, 405, map[string]string{"error": "不支持该请求方法"})
 		}
 		return
 	}
 	parts := strings.Split(p, "/")
 	id, e := strconv.ParseInt(parts[0], 10, 64)
-	if e != nil {
+	if e != nil || id <= 0 {
 		s.sendJSON(w, r, 400, map[string]string{"error": "invalid id"})
 		return
 	}
 	if len(parts) == 2 && parts[1] == "toggle" && r.Method == http.MethodPost {
 		var x struct {
-			Enabled bool `json:"enabled"`
+			Enabled *bool `json:"enabled"`
 		}
 		if json.NewDecoder(r.Body).Decode(&x) != nil {
-			s.sendJSON(w, r, 400, nil)
+			s.sendJSON(w, r, 400, map[string]string{"error": "请求内容无效"})
 			return
 		}
-		if e = s.forward.SetEnabled(r.Context(), id, x.Enabled); e != nil {
+		if x.Enabled == nil {
+			s.sendJSON(w, r, 400, map[string]string{"error": "缺少 enabled"})
+			return
+		}
+		if e = s.forward.SetEnabled(r.Context(), id, *x.Enabled); e != nil {
 			s.forwardError(w, r, e)
 			return
 		}
@@ -119,7 +132,7 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(parts) != 1 {
-		s.sendJSON(w, r, 404, nil)
+		s.sendJSON(w, r, 404, map[string]string{"error": "未知转发操作"})
 		return
 	}
 	switch r.Method {
@@ -128,13 +141,13 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPut:
 		var x forward.Rule
 		if json.NewDecoder(r.Body).Decode(&x) != nil {
-			s.sendJSON(w, r, 400, nil)
+			s.sendJSON(w, r, 400, map[string]string{"error": "请求内容无效"})
 			return
 		}
 		x.ID = id
 		_, e = s.forward.Update(r.Context(), x)
 	default:
-		s.sendJSON(w, r, 405, nil)
+		s.sendJSON(w, r, 405, map[string]string{"error": "不支持该请求方法"})
 		return
 	}
 	if e != nil {
@@ -155,7 +168,13 @@ func (s *Server) forwardError(w http.ResponseWriter, r *http.Request, e error) {
 		code = 404
 	}
 	if code == 500 {
-		s.sendJSON(w, r, 500, map[string]string{"error": "转发应用失败，请检查 nftables 和内核转发开关"})
+		msg, kind := "转发数据读写失败，请检查数据库和服务日志", "forward_storage"
+		if errors.Is(e, forward.ErrApply) {
+			msg, kind = "转发应用失败，请检查 nftables 和内核转发开关", "forward_apply"
+		} else if errors.Is(e, context.DeadlineExceeded) || errors.Is(e, context.Canceled) {
+			msg, kind = "转发操作超时或被取消", "forward_timeout"
+		}
+		s.sendJSON(w, r, 500, map[string]string{"error": msg, "error_code": kind})
 		return
 	}
 	s.sendJSON(w, r, code, map[string]string{"error": e.Error()})

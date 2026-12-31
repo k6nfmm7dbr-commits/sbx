@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/k6nfmm7dbr-commits/sbx/internal/geo"
+	"io"
 	"net/netip"
 	"strings"
 )
@@ -23,6 +24,61 @@ func encode(p *Policy) string {
 	}
 	b, _ := json.Marshal(p)
 	return string(b)
+}
+
+// Reject unknown/duplicate keys and null scalars rather than silently
+// defaulting a damaged restriction to unrestricted access. Old {} is valid.
+func decodePolicy(r *Rule, raw string) bool {
+	d := json.NewDecoder(strings.NewReader(raw))
+	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
+		return false
+	}
+	seen := map[string]bool{}
+	for d.More() {
+		tok, err := d.Token()
+		k, ok := tok.(string)
+		if err != nil || !ok || seen[k] {
+			return false
+		}
+		seen[k] = true
+		var value json.RawMessage
+		if d.Decode(&value) != nil {
+			return false
+		}
+		switch k {
+		case "notify", "monthly": // obsolete settings from older installations
+			if string(value) != "true" && string(value) != "false" {
+				return false
+			}
+		case "quota_bytes":
+			var quota int64
+			if string(value) == "null" || json.Unmarshal(value, &quota) != nil || quota < 0 {
+				return false
+			}
+		case "cidrs", "provinces":
+		case "mode", "max_ips", "up_mbps", "down_mbps":
+			if string(value) == "null" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	if _, err := d.Token(); err != nil {
+		return false
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return false
+	}
+	if json.Unmarshal([]byte(raw), &r.Policy) != nil || r.Policy == nil {
+		return false
+	}
+	if r.Policy.Mode == "" && len(r.Policy.CIDRs) > 0 {
+		return false
+	}
+	p, err := policyFor(*r)
+	r.Policy = &p
+	return err == nil
 }
 func policyFor(r Rule) (Policy, error) {
 	p := Policy{Mode: "all"}

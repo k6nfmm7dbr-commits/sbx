@@ -13,6 +13,8 @@ import (
 func resetLoginFails() {
 	loginFailMu.Lock()
 	loginFails = map[string]*loginFailState{}
+	loginOrder = sourceOrder{}
+	loginLastGC = time.Time{}
 	loginFailMu.Unlock()
 }
 
@@ -213,5 +215,43 @@ func TestLoginRouteCoveredByAPILimiter(t *testing.T) {
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("/login 超出总限速应 429, got %d", rec.Code)
+	}
+}
+
+func TestLoginCapacityProtectsBan(t *testing.T) {
+	resetLoginFails()
+	t.Cleanup(resetLoginFails)
+	now := time.Unix(100, 0)
+	for i := 0; i < loginFailBurst; i++ {
+		loginRecordFail("hot", now)
+	}
+	for i := 0; i < loginFailMaxLen-1; i++ {
+		loginRecordFail(itoa(i), now)
+	}
+	for i := 1; i <= loginFailBurst; i++ {
+		if loginRecordFail("new", now) != (i == loginFailBurst) {
+			t.Fatal("unexpected throttle", i)
+		}
+	}
+	if loginFails["0"] != nil || len(loginFails) != loginFailMaxLen || loginThrottle("hot", now) == 0 {
+		t.Fatal("wrong eviction or ban reset")
+	}
+}
+
+func TestLoginCapacityAllBanned(t *testing.T) {
+	resetLoginFails()
+	t.Cleanup(resetLoginFails)
+	now := time.Unix(100, 0)
+	for i := 0; i < loginFailMaxLen; i++ {
+		for j := 0; j < loginFailBurst; j++ {
+			loginRecordFail(itoa(i), now)
+		}
+	}
+	if !loginRecordFail("new", now) || loginThrottle("0", now) == 0 {
+		t.Fatal("saturation must not bypass bans")
+	}
+	loginThrottle("0", now.Add(loginFailWindow))
+	if loginRecordFail("new", now.Add(loginFailWindow+time.Second)) || len(loginFails) != 1 {
+		t.Fatal("expired bans not reclaimed between periodic GC runs")
 	}
 }

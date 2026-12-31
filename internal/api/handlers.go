@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -57,16 +59,10 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, route string)
 			s.sendJSON(w, r, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
-		resp := map[string]any{"telegram_user_id": id, "ready": false, "collector_ok": false}
-		if s.policy != nil {
-			resp["ready"] = s.policy.Ready()
-		}
-		if s.src != nil {
-			st := s.src.StatusLite()
-			resp["collector_ok"] = st.Error == "" && st.LastOK > 0
-			if st.LastOK > 0 {
-				resp["sample_age_s"] = time.Now().Unix() - st.LastOK
-			}
+		ready, _, collectorOK, lastOK := s.readiness()
+		resp := map[string]any{"telegram_user_id": id, "ready": ready, "collector_ok": collectorOK}
+		if lastOK > 0 {
+			resp["sample_age_s"] = time.Now().Unix() - lastOK
 		}
 		// Explicitly project statistics, never serve generic administration payloads.
 		if s.db != nil && s.db.DB != nil && r.URL.Query().Get("stats") == "1" {
@@ -170,9 +166,6 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, route string)
 			return
 		}
 		s.handleLogout(w, r)
-
-	case "/api/port-forwards":
-		s.handleForward(w, r)
 
 	case "/api/summary":
 		s.serveCachedJSON(w, r, codeSummaryFailed, s.cacheKey("summary"), func() (any, error) {
@@ -284,9 +277,9 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, route string)
 			public[i].PortConflictWith = conflicts[public[i].ID]
 		}
 		if s.policy != nil {
-			states, _ := s.policy.Snapshot()
+			states, _ := s.policy.StateView()
 			for i := range public {
-				if st, ok := states[strconv.FormatInt(public[i].ID, 10)]; ok {
+				if st, ok := states.Lookup(strconv.FormatInt(public[i].ID, 10)); ok {
 					public[i].Paused = st.Paused
 					public[i].IPLimitOn = st.IPLimitOn
 					public[i].IPLimitMax = st.IPLimitMax
@@ -320,10 +313,10 @@ func (s *Server) attachPolicyToSummary(sum *traffic.Summary) {
 	// enforcement 错误（如 nft 应用失败）必须透出给面板，
 	// 策略 API 校验 nodes.json 不可用时必须正确报告文件问题，而非误报节点不存在。
 	sum.PolicyError = s.policy.LastError()
-	states, _ := s.policy.Snapshot()
+	states, _ := s.policy.StateView()
 	for i := range sum.Nodes {
 		id := strconv.FormatInt(toI64(sum.Nodes[i].ID), 10)
-		st, ok := states[id]
+		st, ok := states.Lookup(id)
 		if !ok {
 			continue
 		}
@@ -341,6 +334,7 @@ func (s *Server) attachPolicyToSummary(sum *traffic.Summary) {
 	}
 }
 
+// toI64 accepts in-memory integers and legacy JSON IDs. Invalid values use the non-node sentinel 0.
 func toI64(v any) int64 {
 	switch t := v.(type) {
 	case int64:
@@ -348,6 +342,9 @@ func toI64(v any) int64 {
 	case int:
 		return int64(t)
 	case float64:
+		if t != float64(int64(t)) {
+			return 0
+		}
 		return int64(t)
 	case json.Number:
 		n, _ := t.Int64()
@@ -367,10 +364,10 @@ func (s *Server) attachPolicyToLive(live *traffic.Live) {
 	if s.policy == nil {
 		return
 	}
-	states, _ := s.policy.Snapshot()
+	states, _ := s.policy.StateView()
 	for i := range live.Nodes {
 		id := strconv.FormatInt(toI64(live.Nodes[i].ID), 10)
-		if st, ok := states[id]; ok {
+		if st, ok := states.Lookup(id); ok {
 			live.Nodes[i].Paused = st.Paused
 			live.Nodes[i].ActiveIPs = st.ActiveIPs
 			live.Nodes[i].IPLimitOn = st.IPLimitOn
@@ -400,14 +397,22 @@ func (s *Server) tryPolicyRoute(w http.ResponseWriter, r *http.Request, route st
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	auditResult := "failure"
 	defer func() { auditEvent(r, "csv_export", auditResult) }()
-	// 流式导出：逐行从数据库读、逐行写响应，不在内存里攒整份 CSV。
-	// daily 表无清理策略、随运行年限增长（50 节点 × 3 年 ≈ 5.5 万行），
-	// 旧实现「全表读进 []exportRow + strings.Builder 拼完再写」在大库上有
-	// 数 MB 到数十 MB 的瞬时内存尖峰；流式后只需缓存一批。
-	//
-	// 分批查询：库连接池只有 1 条连接（见 database.SetMaxOpenConns 的注释），
-	// 一条不关的 rows 会把它占满，慢客户端下载期间采集入账、策略 reconcile
-	// 全部排队。按主键游标分批，避免 OFFSET 重扫；每批读完归还连接再写网络。
+	// Use a separate WAL reader: concurrent updates cannot move rows between pages,
+	// and a slow client never occupies the collector's only connection indefinitely.
+	var tx *sql.Tx
+	if r.Method != http.MethodHead {
+		ctx, cancel := context.WithTimeout(r.Context(), 55*time.Second)
+		defer cancel()
+		reader := s.db.MaintenanceDB()
+		defer reader.Close()
+		var err error
+		tx, err = reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			s.failInternal(w, r, codeExportFailed, err)
+			return
+		}
+		defer tx.Rollback()
+	}
 
 	w.Header().Set("Content-Disposition", "attachment; filename=sbx-traffic.csv")
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
@@ -437,7 +442,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	batch := make([]exportRow, 0, batchSize)
 	exportBatch := func(offset int) (int, bool) {
 		batch = batch[:0]
-		rows, err := s.db.QueryContext(r.Context(),
+		rows, err := tx.QueryContext(r.Context(),
 			"SELECT day,scope,rx,tx,rx_pkts,tx_pkts FROM daily WHERE (day,scope)>(?,?) ORDER BY day,scope LIMIT ?",
 			lastDay, lastScope, batchSize)
 		if err != nil {
