@@ -2,6 +2,8 @@ package policy
 
 import (
 	"encoding/json"
+	"github.com/k6nfmm7dbr-commits/sbx/internal/geo"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -69,5 +71,39 @@ func BenchmarkNodesShapeCached(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		benchmarkShapeSink = s.cachedNodesShape(list)
+	}
+}
+
+func TestInPlaceCacheInvalidation(t *testing.T) {
+	s := &Service{}
+	regions := []string{"广东", "广西"}
+	n := nodes.Node{"id": 1, "port": 443, "provinces": regions}
+	list := []nodes.Node{n}
+	before := s.cachedNodesShape(list)
+	n["port"] = 9443
+	if got := s.cachedNodesShape(list); got == before || got != nodesShape(list) {
+		t.Fatal("port edit not observed")
+	}
+	snap, err := geo.EmbeddedProvinceSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sets := func() map[string][]string { return s.cachedProvinceSets(list, snap, provinceKeys(list)) }
+	if len(sets()["1"]) == 0 {
+		t.Fatal("missing valid provinces")
+	}
+	n["provinces"] = []string{"广东,广西"}
+	if len(sets()["1"]) != 0 {
+		t.Fatal("invalid entry reused previous allow list")
+	}
+	n["provinces"] = regions
+	regions[0] = "北京"
+	want, err := snap.CIDRs(regions)
+	if err != nil || !slices.Equal(sets()["1"], want) {
+		t.Fatal("wrong CIDRs after edit", err)
+	}
+	delete(n, "provinces")
+	if len(sets()) != 0 {
+		t.Fatal("old set survived removal")
 	}
 }

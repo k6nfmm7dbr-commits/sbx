@@ -214,10 +214,7 @@ func (m *Meter) load(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-// History returns nonempty days newest first, including deleted rules.
-func (m *Meter) History(ctx context.Context, id int64) ([]Day, error) {
-	return m.HistoryPage(ctx, id, "", 0)
-}
+// HistoryPage returns nonempty days newest first, including deleted rules.
 func (m *Meter) HistoryPage(ctx context.Context, id int64, before string, limit int) ([]Day, error) {
 	if id < 0 || limit < 0 || limit > 366 {
 		return nil, ErrInvalid

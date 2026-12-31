@@ -145,3 +145,82 @@ echo 'PASS: failed unit writes preserve the old file; repair requires a pending 
 )
 [[ -f $tmp/reloaded && ! -f $tmp/stale ]]
 echo 'PASS: stale menu handed off to installed script'
+
+(
+  panel_get() { case $1 in listen) echo 0.0.0.0 ;; port) echo 9090 ;; esac; }
+  curl() {
+    case ${!#} in
+      http://127.0.0.1:9090/readyz) printf '%s\n%s' "$body" "$code" ;;
+      http://127.0.0.1:9090/healthz) printf '{"ok":true}\n200' ;;
+      'http://127.0.0.1:9090/healthz?detail=1') printf '%s\n200' "$detail" ;;
+      *) return 1 ;;
+    esac
+  }
+  body='{"ready":true,"policy_ok":true}' code=200
+  detail='{"ok":true,"sample_age_s":17,"dns_stale":2,"dns_unresolved":4}'
+  doctor_probe > "$tmp/report"
+  rg -q 'sample_age_s=17.*dns_stale=2.*dns_unresolved=4' "$tmp/report"
+  code=503
+  reject doctor_probe
+  code=404 detail='{"ok":true}'
+  doctor_probe > "$tmp/report"
+  rg -q 'sample_age_s=unknown' "$tmp/report"
+  detail='{"ok":true,"dns_stale":false}'
+  reject doctor_probe
+)
+echo 'PASS: doctor checks readiness, typed details and legacy responses'
+
+(
+  db="$tmp/large database"
+  truncate -s 2147483648 "$db"
+  truncate -s 2097152 "$db-wal"
+  [[ $(database_kib "$db") == 2099200 ]]
+  timeout() { [[ $* == '-k 5 1655 candidate db-check' ]] && touch "$tmp/checked"; return 124; }
+  reject database_check candidate "$db"
+  [[ -f $tmp/checked ]]
+  : > "$db"
+  reject database_kib "$db"
+)
+echo 'PASS: WAL-inclusive large DB budget, timeouts fail closed'
+
+(
+  mkdir -p "$APP_DIR" "$SB_DIR" "$BIN_DIR"
+  touch "$PANEL_CONF"
+  truncate -s 10485760 "$APP_DIR/traffic.db"
+  truncate -s 1048576 "$APP_DIR/traffic.db-wal"
+  panel_get() { case $1 in db) echo "$APP_DIR/traffic.db" ;; *) echo "$APP_DIR/$1" ;; esac; }
+  upgrade_inspect() { UPGRADE_STATE=none; }
+  upgrade_recovery_blocked() { return 1; }
+  check_space() { [[ $2 == $((32768+11264+48)) ]]; }
+  du() {
+    [[ $* == "-sk -- ${PANEL_CONF#/} ${SB_DIR#/}" ]] || return 1
+    printf '16 panel\n32 config\n'
+  }
+  printf '#!/usr/bin/env bash\n[[ $1 == db-backup ]] && touch "$2"\n' > "$CORE_BIN"
+  chmod 755 "$CORE_BIN"
+  sbx_backup
+  [[ -s $(echo "$ROOT"/var/backups/sbx-*/SHA256SUMS) ]]
+)
+echo 'PASS: backup counts archived files and database with WAL exactly once'
+
+(
+  cp "$tmp/library" "$SELF_PATH"
+  db_path="$APP_DIR/traffic.db"
+  panel_get() { [[ $1 == db ]] && echo "$db_path"; }
+  core_version_of() { echo "$APP_VERSION"; }
+  upgrade_inspect() { UPGRADE_STATE=none; }
+  upgrade_recovery_blocked() { return 1; }
+  upgrade_command() { :; }
+  database_check() { [[ $1 == "$CORE_BIN" && $2 == "$db_path" ]]; }
+  sbx_host_runtime() { return 1; }
+  df() { printf 'disk 123 45 1048576 3%% /\n'; }
+  SBX_RELEASE_TAG=v3.0.100
+  sbx_doctor > "$tmp/report"
+  rg -q '可升级至 Release：v3.0.100' "$tmp/report"
+  rg -q '11264 KiB' "$tmp/report"
+  rg -q '可用 1024 MiB' "$tmp/report"
+  SBX_RELEASE_TAG=v3.0.1
+  reject sbx_doctor > "$tmp/report" 2>&1
+  rg -q '低于本机' "$tmp/report"
+)
+echo 'PASS: doctor reports free disk, DB footprint and release ordering'

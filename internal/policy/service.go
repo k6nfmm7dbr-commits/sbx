@@ -123,12 +123,12 @@ type Service struct {
 
 	// 节点 ID→端口形态摘要缓存（nodesShape）；身份标记独立于 activityNodes，
 	// 两个缓存不能互相覆盖失效判断。仅 reconcile/runMu 路径访问。
-	shapeNodes []nodes.Node
+	shapeNodes []activityKey
 	shapeCache string
 
 	// 省份段并集缓存：节点文件与数据摘要未变化时复用完整离线段表。
 	// 身份标记独立于 shapeNodes，两者互不复用对方的缓存判断。
-	provNodes        []nodes.Node
+	provNodes        map[string]string
 	provCache        map[string][]string // nodeID -> 允许的 IPv4 段
 	provCacheVersion string              // offline data digest; runMu
 

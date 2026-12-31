@@ -323,7 +323,7 @@ func (s *Service) enforcePolicy(ctx context.Context, pausedNodes map[string]bool
 			}
 		}
 	}
-	script := genPolicyNFT(pausedPorts, ipBlocked, ratePorts, s.cachedProvinceSets(list, snapshot), list)
+	script := genPolicyNFT(pausedPorts, ipBlocked, ratePorts, s.cachedProvinceSets(list, snapshot, provKeys), list)
 	if err := os.MkdirAll(s.appDir, 0o755); err != nil {
 		return fail(err)
 	}
@@ -377,18 +377,25 @@ func (s *Service) enforcePolicy(ctx context.Context, pausedNodes map[string]bool
 // 用于感知节点端口变化——规则文本按端口生成，但 applied 比较的键是节点 id，
 // 不看端口就会在节点改端口后跳过应用，留下指向旧端口的死规则。
 //
-// cachedNodesShape 是它的 memo 化包装：节点文件没变（strict loader 返回同一
-// 个不可变 slice）时直接复用上次结果，避免每轮 reconcile 白付一次字符串拼接
-// 与多次中间分配。
-//
-// 注意：身份标记 shapeNodes 与 activityPortIndex 的 activityNodes 相互独立——
-// 两个缓存各自记账，先算谁都不会把另一个的缓存错标成「仍有效」。
+// Compare immutable scalar keys, including edits to maps in the same slice.
 func (s *Service) cachedNodesShape(list []nodes.Node) string {
-	if len(list) == len(s.shapeNodes) &&
-		(len(list) == 0 || &list[0] == &s.shapeNodes[0]) && s.shapeCache != "" {
-		return s.shapeCache
+	if len(s.shapeNodes) == len(list) && s.shapeCache != "" {
+		equal := true
+		for i, n := range list {
+			if activityNodeKey(n) != s.shapeNodes[i] {
+				equal = false
+				break
+			}
+		}
+		if equal {
+			return s.shapeCache
+		}
 	}
-	s.shapeNodes = list
+	keys := make([]activityKey, len(list))
+	for i, n := range list {
+		keys[i] = activityNodeKey(n)
+	}
+	s.shapeNodes = keys
 	s.shapeCache = nodesShape(list)
 	return s.shapeCache
 }
@@ -470,11 +477,15 @@ func provinceKeys(list []nodes.Node) map[string]string {
 	out := make(map[string]string)
 	for _, n := range list {
 		provs := nodes.ProvincesOf(n)
-		if !nodes.HasProvinces(n) {
+		if len(provs) == 0 {
 			continue
 		}
 		if normalized, err := geo.NormalizeAll(provs); err == nil {
 			provs = normalized
+		} else {
+			// A malformed single entry containing commas must not match a valid list.
+			out[nodes.IDString(n)] = "!invalid:" + fmt.Sprintf("%q", provs)
+			continue
 		}
 		out[nodes.IDString(n)] = strings.Join(provs, ",")
 	}
@@ -494,25 +505,24 @@ func sameStringMap(a, b map[string]string) bool {
 	return true
 }
 
-// cachedProvinceSets 把节点的省份白名单展开为 IPv4 段并集，按节点文件身份缓存。
+// cachedProvinceSets 把节点的省份白名单展开为 IPv4 段并集，按节点 ID、规范化省份及数据版本缓存。
 // 合并完整离线 CIDR 表有实际成本；节点文件与数据摘要未变化时复用。
 //
 // 数据异常时按「空集合」下发——`!= @空集` 恒真，等于全拒绝：宁可让用户
 // 立刻发现连不上并来排查，也不能因为查不到归属就静默放行。
-func (s *Service) cachedProvinceSets(list []nodes.Node, snapshot *geo.ProvinceSnapshot) map[string][]string {
+func (s *Service) cachedProvinceSets(list []nodes.Node, snapshot *geo.ProvinceSnapshot, keys map[string]string) map[string][]string {
 	var version string
 	if snapshot != nil {
 		version = snapshot.Metadata().DataSHA256
 	}
-	if len(list) == len(s.provNodes) && s.provCacheVersion == version &&
-		(len(list) == 0 || &list[0] == &s.provNodes[0]) && s.provCache != nil {
+	if s.provCache != nil && s.provCacheVersion == version && sameStringMap(s.provNodes, keys) {
 		return s.provCache
 	}
 	sets := make(map[string][]string)
 	s.provErrors = make(map[string]string)
 	for _, n := range list {
 		provs := nodes.ProvincesOf(n)
-		if !nodes.HasProvinces(n) {
+		if len(provs) == 0 {
 			continue
 		}
 		id := nodes.IDString(n)
@@ -528,7 +538,7 @@ func (s *Service) cachedProvinceSets(list []nodes.Node, snapshot *geo.ProvinceSn
 		}
 		sets[id] = cidrs
 	}
-	s.provNodes = list
+	s.provNodes = keys
 	s.provCache = sets
 	s.provCacheVersion = version
 	return sets

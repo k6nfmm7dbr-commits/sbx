@@ -24,6 +24,14 @@ func inspectDatabase(dest string) error {
 	}
 	return inspectFile(cfg.DB, dest)
 }
+
+// Keep in sync with database_check in sbx.sh. Charge logical bytes
+// (including uncheckpointed pages), not filesystem allocation.
+func databaseBudget(size int64) time.Duration {
+	seconds := min(int64(7200), 600+(size+1023)/1024/2048)
+	return time.Duration(seconds) * time.Second
+}
+
 func inspectFile(source, dest string) error {
 	st, e := os.Lstat(source)
 	if e != nil {
@@ -32,7 +40,13 @@ func inspectFile(source, dest string) error {
 	if !st.Mode().IsRegular() || st.Size() == 0 {
 		return errors.New("数据库为空或不是普通文件")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	size := st.Size()
+	if wal, err := os.Stat(source + "-wal"); err == nil {
+		size += wal.Size()
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), databaseBudget(size))
 	defer cancel()
 	uri := url.URL{Scheme: "file", Path: source, RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}
 	db, e := sql.Open("sqlite", uri.String())

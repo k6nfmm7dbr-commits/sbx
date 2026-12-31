@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -41,7 +42,7 @@ func readOnline(ctx context.Context, rules []Rule, path string) (map[int64][]Onl
 	families := map[string]bool{}
 	out := map[int64][]OnlineIP{}
 	for _, r := range rules {
-		if !r.Enabled {
+		if !r.Enabled || (r.ResolvedIP == "" && validHost(r.TargetIP) && net.ParseIP(r.TargetIP) == nil) {
 			continue
 		}
 		r, err := numeric(r)

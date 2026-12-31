@@ -41,8 +41,18 @@ func (s *Store) publish(rs []Rule) {
 		for i, r := range v.Rules {
 			if r.PolicyInvalid {
 				v.Rules[i].Enabled = false
-			} else if r.Enabled {
-				v.Rules[i].ResolvedIP = dns[r.dnsKey()]
+			} else if isDomain(r) {
+				a := dns[r.dnsKey()]
+				v.Rules[i].ResolvedIP = a.ip
+				switch {
+				case a.ip == "":
+					v.Rules[i].DNSStatus = "unresolved"
+				case a.stale:
+					v.Rules[i].DNSStatus = "stale"
+				default:
+					v.Rules[i].DNSStatus = "ok"
+				}
+
 			}
 		}
 	}

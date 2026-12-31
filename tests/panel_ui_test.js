@@ -763,7 +763,10 @@ async function historyCalendar(){
 async function manualDNS(){
  let ip='192.0.2.1';const base='/api/port-forwards';
  const h=panel('forwarding',(u,o)=>{
- if(u.pathname===base+'/1/refresh-dns'){assert.equal(o.method,'POST');ip='192.0.2.2';return reply({ok:true});}
+ if(u.pathname===base+'/1/refresh-dns'){assert.equal(o.method,'POST');ip='192.0.2.2';return reply({ok:true,changed:true,resolved_ip:ip});}
  if(u.pathname===base)return reply({rules:['relay.example','192.0.2.8'].map((target_host,i)=>({id:i+1,target_host,listen_host:'0.0.0.0',listen_port:4000+i,target_port:443,protocol:'tcp',enabled:true,resolved_ip:i?'':ip})),online:{}});
- });try{await tick();const box=h.el('forward-list');assert.equal(box.querySelectorAll('.refresh-dns').length,1);h.query('.forward-row summary').click();h.query('.refresh-dns').click();await tick();await tick();assert.ok(h.query('.forward-row details').open);assert.match(h.query('.forward-dns').textContent,/当前解析 IP192.0.2.2/)}finally{h.window.close()}
+ });try{await tick();const box=h.el('forward-list');assert.equal(box.querySelectorAll('.refresh-dns').length,1);h.query('.forward-row summary').click();h.query('.refresh-dns').focus();
+ const loads=h.byPath(base).length;h.intervals.get(5000)();await tick();
+ assert.equal(h.byPath(base).length,loads+1);assert.ok(h.query('.forward-row details').open);
+ assert.equal(h.window.document.activeElement,h.query('.refresh-dns'));h.query('.refresh-dns').click();await tick();await tick();assert.ok(h.query('.forward-row details').open);assert.match(h.query('.forward-dns').textContent,/当前解析 IP192.0.2.2/)}finally{h.window.close()}
 }

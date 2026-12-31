@@ -34,7 +34,7 @@ upgrade_health() {
 case "$1" in
   update)
     detect_platform
-    RELEASE_TAG=v3.0.35
+    RELEASE_TAG=v3.0.40
     upgrade_with_lock apply_update --force ;;
   status) shift; upgrade_recovery_status "$@" ;;
   restore) shift; upgrade_recovery_restore "$@" ;;
@@ -92,7 +92,7 @@ case "$*" in
   'config-get nodes_file') printf '%s\n' "${CUSTOM_NODES:-$SBX_DIR/custom path/nodes.json}" ;;
   'config-get nft_conf') printf '%s\n' "${SBX_SB_CONF%/*}/custom.conf" ;;
   'config-get db') printf '%s\n' "$SBX_DIR/private-data" ;;
-  version) echo 'old core' ;;
+  version) echo 'sbx-core v3.0.40' ;;
   apply) echo 'apply:old' >> "$T/events" ;;
   *) exit 95 ;;
 esac
@@ -133,6 +133,7 @@ reset() {
   chmod 600 "$app/custom path/nodes.json"
   printf 'old\n' > "$sb/rulesets/cache"
   printf 'old\n' > "$sb/config.json"
+  cp "$T/library" "$app/sbx.sh"
   printf 'old\n' > "$bin/sbx"
   printf 'old\n' > "$SBX_ROOT/etc/init.d/sing-box"
   printf 'old-db\n' > "$app/private-data"

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 )
@@ -21,19 +20,7 @@ type trackedApply struct {
 func (a *trackedApply) Apply(ctx context.Context, rs []Rule) error {
 	var err error
 	if run, ok := a.applier.(NftApplyFunc); ok {
-		full := RenderNFT(rs)
-		keep := retainedUsers(a.previous, rs)
-		prefix, _, found := strings.Cut(full, "add table inet sbx_meter\n")
-		if found && len(keep) > 0 {
-			err = run(ctx, prefix+renderGate(rs, a.previous, keep))
-			// nft batches are atomic. Missing objects or older kernels can
-			// reject the incremental transaction; retry the proven full form.
-			if err != nil && ctx.Err() == nil {
-				err = run(ctx, full)
-			}
-		} else {
-			err = run(ctx, full)
-		}
+		err = a.applyNFT(ctx, run, rs)
 	} else {
 		err = a.applier.Apply(ctx, rs)
 	}

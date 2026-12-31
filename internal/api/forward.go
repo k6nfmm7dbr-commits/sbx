@@ -113,11 +113,30 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(parts) == 2 && parts[1] == "refresh-dns" && r.Method == http.MethodPost {
+		before := s.forward.Snapshot().Rules
 		if e = s.forward.RefreshRuleDNS(r.Context(), id); e != nil {
 			s.forwardError(w, r, e)
 			return
 		}
-		s.sendJSON(w, r, 200, map[string]bool{"ok": true})
+		var oldIP string
+		for _, v := range before {
+			if v.ID == id {
+				oldIP = v.ResolvedIP
+				break
+			}
+		}
+		for _, v := range s.forward.Snapshot().Rules {
+			if v.ID != id {
+				continue
+			}
+			if v.DNSStatus != "ok" || v.ResolvedIP == "" {
+				s.sendJSON(w, r, 503, map[string]string{"error": "解析失败，未获得新地址", "error_code": "dns_unresolved"})
+				return
+			}
+			s.sendJSON(w, r, 200, map[string]any{"ok": true, "changed": oldIP != v.ResolvedIP, "resolved_ip": v.ResolvedIP})
+			return
+		}
+		s.forwardError(w, r, forward.ErrNotFound)
 		return
 	}
 	if len(parts) == 2 && parts[1] == "toggle" && r.Method == http.MethodPost {

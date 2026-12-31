@@ -17,6 +17,7 @@ import (
 )
 
 type Rule struct {
+	DNSStatus     string  `json:"dns_status,omitempty"`
 	PolicyInvalid bool    `json:"policy_invalid,omitempty"`
 	ResolvedIP    string  `json:"resolved_ip,omitempty"`
 	Policy        *Policy `json:"policy"`
@@ -51,6 +52,8 @@ func (f NftApplyFunc) Apply(ctx context.Context, rules []Rule) error {
 }
 
 type Store struct {
+	flights     sync.Map
+	revision    atomic.Uint64
 	view        atomic.Pointer[Snapshot]
 	syncing     int
 	dns         atomic.Pointer[answers]
@@ -94,6 +97,9 @@ func New(db *sql.DB, apply Applier) (*Store, error) {
 	s.unavailable.Store(exists)
 	rs, e := list(context.Background(), db)
 	if e != nil {
+		return nil, e
+	}
+	if e = s.loadDNS(rs); e != nil {
 		return nil, e
 	}
 	s.publish(rs)
@@ -166,7 +172,9 @@ func conflict(a, b Rule) bool {
 func (s *Store) applyRules(ctx context.Context, rs []Rule, m answers) error {
 	rs = append([]Rule(nil), rs...)
 	for i, r := range rs {
-		if r.PolicyInvalid {
+		rs[i].DNSStatus = ""
+		if r.PolicyInvalid || (net.ParseIP(r.TargetIP) == nil && m[r.dnsKey()].ip == "") {
+			rs[i].ResolvedIP = ""
 			rs[i].Enabled = false
 			continue
 		}
@@ -176,7 +184,8 @@ func (s *Store) applyRules(ctx context.Context, rs []Rule, m answers) error {
 		if e := Validate(r); e != nil {
 			return e
 		}
-		r.ResolvedIP = m[r.dnsKey()]
+		r.ResolvedIP = m[r.dnsKey()].ip
+		r.DNSStatus = "" // The applied copy uses a numeric target, not the prior snapshot's status.
 		var err error
 		rs[i], err = numeric(r)
 		if err != nil {
@@ -220,7 +229,7 @@ func (s *Store) Restore(ctx context.Context) error {
 }
 func (s *Store) change(ctx context.Context, idHint int64, edit *Rule, on bool, query string, args ...any) (int64, error) {
 	repair := false
-	version := s.dns.Load()
+	revision := s.revision.Load()
 	preview, e := list(ctx, s.db)
 	if e != nil {
 		return 0, e
@@ -247,16 +256,24 @@ func (s *Store) change(ctx context.Context, idHint int64, edit *Rule, on bool, q
 			}
 		}
 	}
-	previous := s.currentDNS()
-	next, e := s.resolve(ctx, preview, previous, false)
-	if e != nil {
-		return 0, e
+	// Validate only the changed live target. Never use fallback for a write.
+	var required dnsKey
+	var fresh answer
+	for _, r := range preview {
+		if r.ID == idHint && r.Enabled && (edit != nil || on) && isDomain(r) {
+			required = r.dnsKey()
+			fresh, e = s.queryDNS(ctx, required, s.currentDNS()[required])
+			if e != nil {
+				return 0, e
+			}
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if version != s.dns.Load() {
+	if revision != s.revision.Load() || s.syncing != 0 {
 		return 0, fmt.Errorf("%w: 规则已变化，请重试", ErrConflict)
 	}
+	previous := s.currentDNS()
 	var committed []Rule
 	s.beginSync()
 	defer func() { s.endSync(committed) }()
@@ -328,9 +345,34 @@ func (s *Store) change(ctx context.Context, idHint int64, edit *Rule, on bool, q
 		idHint = id
 	}
 	for _, r := range rs {
-		if r.ID == idHint && r.PolicyInvalid && (edit != nil || on) {
+		if r.ID != idHint {
+			continue
+		}
+		if r.PolicyInvalid && (edit != nil || on) {
 			return 0, ErrInvalid
 		}
+		// Unresolved rules still reserve their desired listener for recovery.
+		if r.Enabled && (edit != nil || on) {
+			for _, other := range rs {
+				if other.ID != idHint && other.Enabled && !other.PolicyInvalid && conflict(r, other) {
+					return 0, ErrConflict
+				}
+			}
+		}
+	}
+	next := make(answers)
+	for k := range domainKeys(rs) {
+		a := previous[k]
+		if k == required {
+			a = fresh
+		} else if !a.valid(time.Now()) {
+			a.ip = ""
+			a.stale = true
+		}
+		next[k] = a
+	}
+	if e = saveDNS(ctx, tx, previous, next); e != nil {
+		return 0, e
 	}
 	if _, e = tx.ExecContext(ctx, clearPending); e != nil {
 		return 0, e
@@ -363,6 +405,10 @@ func (s *Store) change(ctx context.Context, idHint int64, edit *Rule, on bool, q
 		return 0, errors.Join(e, err)
 	}
 	finished = true
+	s.revision.Add(1)
+	if edit != nil && required.host != "" {
+		edit.DNSStatus, edit.ResolvedIP = "ok", next[required].ip
+	}
 	committed = rs
 	s.dns.Store(&next)
 	s.unavailable.Store(false)
@@ -374,6 +420,7 @@ func (s *Store) Create(ctx context.Context, r Rule) (Rule, error) {
 	}
 	r.Protocol = strings.ToLower(r.Protocol)
 	r.ID = 0
+	r.DNSStatus = ""
 	r.ResolvedIP = ""
 	r.PolicyInvalid = false
 	id, e := s.change(ctx, 0, &r, false, `INSERT INTO sbx_forward(name,protocol,listen_ip,listen_port,target_ip,target_port,enabled,policy) VALUES(?,?,?,?,?,?,?,?)`, r.Name, r.Protocol, r.ListenIP, r.ListenPort, r.TargetIP, r.TargetPort, r.Enabled, encode(r.Policy))
@@ -385,6 +432,7 @@ func (s *Store) Update(ctx context.Context, r Rule) (Rule, error) {
 		return r, e
 	}
 	r.Protocol = strings.ToLower(r.Protocol)
+	r.DNSStatus = ""
 	r.ResolvedIP = ""
 	r.PolicyInvalid = false
 	if r.ID <= 0 {
@@ -410,7 +458,7 @@ func (s *Store) SetEnabled(ctx context.Context, id int64, on bool) error {
 func RenderNFT(rs []Rule) string {
 	rs = append([]Rule(nil), rs...)
 	for i, r := range rs {
-		if r.PolicyInvalid {
+		if r.PolicyInvalid || r.DNSStatus == "unresolved" {
 			rs[i].Enabled = false
 			continue
 		}

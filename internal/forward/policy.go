@@ -153,6 +153,8 @@ func renderGate(rs, previous []Rule, keep map[int64]bool) string {
 			if err != nil {
 				return "invalid policy\n"
 			}
+			line("flush chain inet sbx_gate match%d", old.ID)
+			line("delete chain inet sbx_gate match%d", old.ID)
 			line("flush chain inet sbx_gate gate%d", old.ID)
 			line("delete chain inet sbx_gate gate%d", old.ID)
 			if p.Mode != "all" {
@@ -217,17 +219,40 @@ func renderGate(rs, previous []Rule, keep map[int64]bool) string {
 				guard(fmt.Sprintf("ct direction %s limit rate over %d bytes/second burst 65536 bytes drop", d.dir, int64(d.rate)*125000))
 			}
 		}
-		for _, d := range []struct{ dir, name, field, port string }{{"original", "up", "daddr", "dport"}, {"reply", "down", "saddr", "sport"}} {
-			line("add counter inet sbx_meter %s%d", d.name, id)
-			for _, proto := range strings.Split(strings.ToLower(r.Protocol), "+") {
-				match := fmt.Sprintf("ct status dnat ct direction %s ct original proto-dst %d %s %s %s %s %s %d", d.dir, r.ListenPort, f, d.field, netip.MustParseAddr(r.TargetIP).Unmap(), proto, d.port, r.TargetPort)
-				if host := netip.MustParseAddr(r.ListenIP).Unmap(); !host.IsUnspecified() {
-					match += " ct original " + f + " daddr " + host.String()
-				}
-				line("add rule inet sbx_gate transit %s goto %s", match, chain)
-				line("add rule inet sbx_meter transit %s counter name %s%d return", match, d.name, id)
-			}
-		}
+		// End a successful policy match just like the accept base policy.
+		guard("accept")
+		writeMatches(&b, r, true)
 	}
 	return b.String()
+}
+
+// A miss must return to transit (other listeners can share this port).
+// Keep the complete direction-specific DNAT tuple in the refreshed chains.
+func writeMatches(b *strings.Builder, r Rule, create bool) {
+	line := func(f string, a ...any) { fmt.Fprintf(b, f+"\n", a...) }
+	id := r.ID
+	f := "ip"
+	if netip.MustParseAddr(r.TargetIP).Unmap().Is6() {
+		f = "ip6"
+	}
+	for _, table := range []string{"sbx_gate", "sbx_meter"} {
+		if create {
+			line("add chain inet %s match%d", table, id)
+			line("add rule inet %s transit ct status dnat ct original proto-dst %d jump match%d", table, r.ListenPort, id)
+		}
+		line("flush chain inet %s match%d", table, id)
+	}
+	for _, d := range []struct{ dir, name, field, port string }{{"original", "up", "daddr", "dport"}, {"reply", "down", "saddr", "sport"}} {
+		if create {
+			line("add counter inet sbx_meter %s%d", d.name, id)
+		}
+		for _, proto := range strings.Split(strings.ToLower(r.Protocol), "+") {
+			match := fmt.Sprintf("ct status dnat ct direction %s ct original proto-dst %d %s %s %s %s %s %d", d.dir, r.ListenPort, f, d.field, netip.MustParseAddr(r.TargetIP).Unmap(), proto, d.port, r.TargetPort)
+			if host := netip.MustParseAddr(r.ListenIP).Unmap(); !host.IsUnspecified() {
+				match += " ct original " + f + " daddr " + host.String()
+			}
+			line("add rule inet sbx_gate match%d %s goto gate%d", id, match, id)
+			line("add rule inet sbx_meter match%d %s counter name %s%d accept", id, match, d.name, id)
+		}
+	}
 }

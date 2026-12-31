@@ -86,10 +86,10 @@ esac
 	sample(33)
 	s.tick(ctx)
 	raw, e := os.ReadFile(filepath.Join(dir, "deleted"))
-	if e != nil || string(raw) != "delete counter inet sbx_meter up1\ndelete counter inet sbx_meter down1\n" {
+	if e != nil || string(raw) != "add chain inet sbx_meter match1\nflush chain inet sbx_meter match1\ndelete chain inet sbx_meter match1\ndelete counter inet sbx_meter up1\ndelete counter inet sbx_meter down1\n" {
 		t.Fatal(string(raw), e)
 	}
-	days, e := s.History(ctx, 1)
+	days, e := s.HistoryPage(ctx, 1, "", 0)
 	if e != nil || len(days) != 2 || days[0].Up != 3 || days[1].Up != 30 {
 		t.Fatal(days, e)
 	}

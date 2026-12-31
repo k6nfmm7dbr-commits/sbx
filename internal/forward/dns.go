@@ -2,17 +2,19 @@ package forward
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
 )
 
 type dnsKey struct{ host, network string }
-type answers map[dnsKey]string
+type answers map[dnsKey]answer
 
 func validHost(h string) bool {
 	h = strings.TrimSuffix(h, ".")
@@ -45,53 +47,6 @@ func (s *Store) currentDNS() answers {
 	return nil
 }
 
-// Resolve before taking the store mutex or opening a transaction. One budget
-// covers the entire batch; prefer the current address across RR rotations.
-func (s *Store) resolve(ctx context.Context, rs []Rule, old answers, refresh bool) (answers, error) {
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	lookup := s.lookup
-	if lookup == nil {
-		lookup = net.DefaultResolver.LookupNetIP
-	}
-	out := answers{}
-	for _, r := range rs {
-		if !r.Enabled || r.PolicyInvalid || net.ParseIP(r.TargetIP) != nil {
-			continue
-		}
-		if err := Validate(r); err != nil {
-			return nil, err
-		}
-		k := r.dnsKey()
-		if out[k] != "" {
-			continue
-		}
-		if !refresh && old[k] != "" {
-			out[k] = old[k]
-			continue
-		}
-		ips, err := lookup(ctx, k.network, k.host)
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("%w: DNS %s: %w", ErrInvalid, k.host, ctx.Err())
-		}
-		if err == nil {
-			for _, ip := range ips {
-				ip = ip.Unmap()
-				if !ip.IsValid() || ip.Zone() != "" || ip.Is4() != (k.network == "ip4") || ip.IsUnspecified() || ip.IsMulticast() {
-					continue
-				}
-				if out[k] == "" || ip.String() == old[k] {
-					out[k] = ip.String()
-				}
-			}
-		}
-		if out[k] == "" {
-			return nil, fmt.Errorf("%w: 域名 %s 无法解析为有效的 IPv%s 地址", ErrInvalid, k.host, k.network[2:])
-		}
-	}
-	return out, nil
-}
-
 func numeric(r Rule) (Rule, error) {
 	if net.ParseIP(r.TargetIP) == nil {
 		r.TargetIP = r.ResolvedIP
@@ -102,93 +57,272 @@ func numeric(r Rule) (Rule, error) {
 	return r, Validate(r)
 }
 
-// RefreshDNS is safe to call periodically even after an unsuccessful Restore.
-func (s *Store) RefreshDNS(ctx context.Context) error { return s.refresh(ctx, false) }
-func (s *Store) refresh(ctx context.Context, force bool) error {
-	var committed []Rule
-	version := s.dns.Load()
-	resolving := true
-	if force {
-		s.mu.Lock()
-		version = s.dns.Load()
-		s.unavailable.Store(true)
-		s.beginSync()
-		s.mu.Unlock()
-		defer func() {
-			if resolving {
-				s.mu.Lock()
-				s.endSync(nil)
-				s.mu.Unlock()
+const (
+	dnsInterval = 5 * time.Second
+	dnsRetry    = 2 * time.Second
+	dnsTimeout  = 4 * time.Second
+	dnsMaxAge   = 5 * time.Minute
+)
+
+type answer struct {
+	ip               string
+	success, checked time.Time
+	stale            bool
+}
+
+func (a answer) valid(now time.Time) bool {
+	return a.ip != "" && !a.success.After(now) && now.Sub(a.success) < dnsMaxAge
+}
+func isDomain(r Rule) bool { return r.Enabled && !r.PolicyInvalid && net.ParseIP(r.TargetIP) == nil }
+func domainKeys(rs []Rule) map[dnsKey]bool {
+	keys := map[dnsKey]bool{}
+	for _, r := range rs {
+		if isDomain(r) {
+			keys[r.dnsKey()] = true
+		}
+	}
+	return keys
+}
+func usable(k dnsKey, ip netip.Addr) bool {
+	return ip.IsValid() && ip.Zone() == "" && ip.Is4() == (k.network == "ip4") && !ip.IsUnspecified() && !ip.IsMulticast()
+}
+
+func (s *Store) loadDNS(rs []Rule) error {
+	if _, e := s.db.Exec(`CREATE TABLE IF NOT EXISTS sbx_forward_dns(host TEXT NOT NULL,network TEXT NOT NULL,ip TEXT NOT NULL,success INTEGER NOT NULL,PRIMARY KEY(host,network))`); e != nil {
+		return e
+	}
+	rows, e := s.db.Query(`SELECT host,network,ip,success FROM sbx_forward_dns WHERE typeof(success)='integer'`)
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	keys := domainKeys(rs)
+	m := answers{}
+	for rows.Next() {
+		var k dnsKey
+		var a answer
+		var stamp int64
+		if e = rows.Scan(&k.host, &k.network, &a.ip, &stamp); e != nil {
+			return e
+		}
+		a.success = time.UnixMilli(stamp)
+		a.stale = true
+		ip, err := netip.ParseAddr(a.ip)
+		if keys[k] && validHost(k.host) && a.valid(time.Now()) && err == nil && usable(k, ip.Unmap()) {
+			a.ip = ip.Unmap().String()
+			m[k] = a
+		}
+	}
+	s.dns.Store(&m)
+	return rows.Err()
+}
+
+type dnsWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func saveDNS(ctx context.Context, w dnsWriter, old, next answers) error {
+	for k := range old {
+		if _, ok := next[k]; !ok {
+			if _, e := w.ExecContext(ctx, `DELETE FROM sbx_forward_dns WHERE host=? AND network=?`, k.host, k.network); e != nil {
+				return e
 			}
-		}()
+		}
 	}
-	rs, err := list(ctx, s.db)
-	if err != nil {
-		return err
-	}
-	old := s.currentDNS()
-	next, err := s.resolve(ctx, rs, old, true)
-	// A pending rollback must not depend on a second successful lookup if
-	// the last applied addresses are still available in this process.
-	if err != nil && !force && !s.Ready() && ctx.Err() == nil && len(old) > 0 {
-		complete := true
-		for _, r := range rs {
-			if r.Enabled && !r.PolicyInvalid && net.ParseIP(r.TargetIP) == nil && old[r.dnsKey()] == "" {
-				complete = false
-				break
+	for k, a := range next {
+		if a.ip != "" && !a.stale && a != old[k] {
+			if _, e := w.ExecContext(ctx, `INSERT INTO sbx_forward_dns(host,network,ip,success) VALUES(?,?,?,?)
+ ON CONFLICT(host,network) DO UPDATE SET ip=excluded.ip,success=excluded.success
+ WHERE ip!=excluded.ip OR success>excluded.success OR success<=excluded.success-30000 OR typeof(success)!='integer' `, k.host, k.network, a.ip, a.success.UnixMilli()); e != nil {
+				return e
 			}
 		}
-		if complete {
-			next, err = s.resolve(ctx, rs, old, false)
-		}
 	}
-	if err != nil {
-		return err
-	}
-	if !force && maps.Equal(next, old) && s.Ready() {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	resolving = false
-	if !force {
-		s.beginSync()
-	}
-	defer func() { s.endSync(committed) }()
-	if version != s.dns.Load() {
-		return nil
-	}
-	if s.meter != nil && (force || !s.active) {
-		_, err = s.meter.Stats(ctx)
-		s.samplingOK = err == nil
-		if err != nil {
-			return err
-		}
-	}
-	if s.active && s.meter != nil {
-		if e := s.capture(ctx); e != nil {
-			s.samplingOK = false
-		}
-	}
-	if err = s.applyRules(ctx, rs, next); err != nil {
-		s.unavailable.Store(true)
-		return err
-	}
-	if !s.Ready() {
-		if _, err = s.db.ExecContext(ctx, clearPending); err != nil {
-			return err
-		}
-	}
-	committed = rs
-	s.dns.Store(&next)
-	s.unavailable.Store(false)
 	return nil
 }
 
-const dnsInterval = 5 * time.Second
-const dnsRetry = 2 * time.Second
+type dnsFlight struct {
+	done chan struct{}
+	a    answer
+	err  error
+}
 
-// RefreshRuleDNS reuses the same answer for every rule sharing a host and family.
+// Coalesce manual, scheduled and write-time requests, never holding Store.mu.
+func (s *Store) queryDNS(ctx context.Context, k dnsKey, old answer) (answer, error) {
+	f := &dnsFlight{done: make(chan struct{})}
+	if v, loaded := s.flights.LoadOrStore(k, f); loaded {
+		other := v.(*dnsFlight)
+		select {
+		case <-ctx.Done():
+			return answer{}, ctx.Err()
+		case <-other.done:
+			return other.a, other.err
+		}
+	}
+	defer s.flights.Delete(k)
+	defer close(f.done)
+	ctx, cancel := context.WithTimeout(ctx, dnsTimeout)
+	defer cancel()
+	lookup := s.lookup
+	if lookup == nil {
+		lookup = net.DefaultResolver.LookupNetIP
+	}
+	var ips []netip.Addr
+	if validHost(k.host) {
+		ips, f.err = lookup(ctx, k.network, k.host)
+	}
+	now := time.Now()
+	f.a.checked = now
+	if ctx.Err() != nil {
+		f.err = ctx.Err()
+	}
+	if f.err == nil {
+		for _, ip := range ips {
+			ip = ip.Unmap()
+			if usable(k, ip) && (f.a.ip == "" || ip.String() == old.ip) {
+				f.a.ip = ip.String()
+			}
+		}
+		if f.a.ip != "" {
+			f.a.success = now
+			return f.a, nil
+		}
+		f.err = fmt.Errorf("没有有效的 IPv%s 地址", k.network[2:])
+	}
+	f.err = fmt.Errorf("%w: 域名 %s 解析失败: %w", ErrInvalid, k.host, f.err)
+	f.a.stale = true
+	if old.valid(now) {
+		f.a.ip = old.ip
+		f.a.success = old.success
+	}
+	return f.a, f.err
+}
+
+// Each job gets its own timeout starting when a worker becomes available.
+func (s *Store) batch(ctx context.Context, keys map[dnsKey]bool, old answers) (answers, error) {
+	next := answers{}
+	var first error
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	jobs := make(chan dnsKey, len(keys))
+	for k := range keys {
+		jobs <- k
+	}
+	close(jobs)
+	for i := 0; i < min(8, len(keys)); i++ {
+		wg.Go(func() {
+			for k := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				a, e := s.queryDNS(ctx, k, old[k])
+				mu.Lock()
+				next[k] = a
+				if first == nil {
+					first = e
+				}
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	return next, first
+}
+
+func (s *Store) RefreshDNS(ctx context.Context) error { return s.refresh(ctx, false) }
+func (s *Store) refresh(ctx context.Context, force bool) error {
+	if !force && s.Ready() {
+		return s.pollDNS(ctx, 0)
+	}
+	s.mu.Lock()
+	if s.syncing != 0 {
+		s.mu.Unlock()
+		return ErrConflict
+	}
+	s.unavailable.Store(true)
+	s.beginSync()
+	s.mu.Unlock()
+	var committed []Rule
+	rs, e := list(ctx, s.db)
+	old := s.currentDNS()
+	var next answers
+	if e == nil {
+		// Lookup errors are isolated in their answers. Store errors and
+		// cancellation, unlike per-host timeouts, abort recovery.
+		// Bound startup independently of the number of temporarily unreachable names.
+		keys := domainKeys(rs)
+		resolveCtx, cancel := context.WithTimeout(ctx, dnsTimeout)
+		next, _ = s.batch(resolveCtx, keys, old)
+		cancel()
+		for k := range keys {
+			if _, ok := next[k]; !ok {
+				a := old[k]
+				a.stale = true
+				next[k] = a
+			}
+		}
+		e = ctx.Err()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer func() { s.endSync(committed) }()
+	if e != nil {
+		return e
+	}
+	if s.meter != nil && (force || !s.active) {
+		_, e = s.meter.Stats(ctx)
+		s.samplingOK = e == nil
+		if e != nil {
+			return e
+		}
+	}
+	if e = s.installDNS(ctx, rs, old, next, true); e != nil {
+		return e
+	}
+	committed = rs
+	return nil
+}
+
+// Called under Store.mu. A status-only transition must not reload nft.
+func (s *Store) installDNS(ctx context.Context, rs []Rule, old, next answers, force bool) error {
+	now := time.Now()
+	for k, a := range next {
+		if a.ip != "" && !a.valid(now) {
+			a.ip = ""
+			a.stale = true
+			next[k] = a
+		}
+	}
+	if e := saveDNS(ctx, s.db, old, next); e != nil {
+		return e
+	}
+	changed := force
+	for k, a := range next {
+		if a.ip != old[k].ip {
+			changed = true
+			break
+		}
+	}
+	if changed {
+		if s.active && s.meter != nil {
+			if e := s.capture(ctx); e != nil {
+				s.samplingOK = false
+			}
+		}
+		if e := s.applyRules(ctx, rs, next); e != nil {
+			s.unavailable.Store(true)
+			return e
+		}
+	}
+	if force {
+		if _, e := s.db.ExecContext(ctx, clearPending); e != nil {
+			return e
+		}
+		s.unavailable.Store(false)
+	}
+	s.dns.Store(&next)
+	return nil
+}
 func (s *Store) RefreshRuleDNS(ctx context.Context, id int64) error {
 	if id <= 0 {
 		return ErrInvalid
@@ -196,129 +330,155 @@ func (s *Store) RefreshRuleDNS(ctx context.Context, id int64) error {
 	return s.pollDNS(ctx, id)
 }
 func (s *Store) pollDNS(ctx context.Context, id int64) error {
-	version := s.dns.Load()
 	view := s.view.Load()
 	if view.Syncing {
 		return ErrConflict
 	}
-	keys := map[dnsKey]Rule{}
-	found := id == 0
-	for _, r := range view.Rules {
-		if id != 0 && r.ID != id {
-			continue
+	keys := domainKeys(view.Rules)
+	if id != 0 {
+		found := false
+		for _, r := range view.Rules {
+			if r.ID == id {
+				found = true
+				if !isDomain(r) {
+					return fmt.Errorf("%w: 请选择启用中的域名规则", ErrInvalid)
+				}
+				keys = map[dnsKey]bool{r.dnsKey(): true}
+				break
+			}
 		}
-		found = true
-		if !r.Enabled || r.PolicyInvalid || net.ParseIP(r.TargetIP) != nil {
-			continue
+		if !found {
+			return ErrNotFound
 		}
-		keys[r.dnsKey()] = r
-	}
-	if !found {
-		return ErrNotFound
 	}
 	if len(keys) == 0 {
-		if id != 0 {
-			return fmt.Errorf("%w: 请选择启用中的域名规则", ErrInvalid)
-		}
 		return nil
 	}
-	if !s.Ready() {
-		return s.RefreshDNS(ctx)
-	}
-	if version == nil {
-		return s.RefreshDNS(ctx)
-	}
-	old := *version
-	next := maps.Clone(old)
-	// A timeout on one host must not discard another host's new address.
-	batch, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	var first error
-	jobs := make(chan Rule, len(keys))
-	for _, r := range keys {
-		jobs <- r
-	}
-	close(jobs)
-	for i := 0; i < min(8, len(keys)); i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for r := range jobs {
-				resolved, e := s.resolve(batch, []Rule{r}, old, true)
-				mu.Lock()
-				if e != nil {
-					if first == nil {
-						first = e
-					}
-				} else {
-					maps.Copy(next, resolved)
-				}
-				mu.Unlock()
-			}
-		}()
-	}
-	wg.Wait()
+	return s.pollKeys(ctx, keys, id)
+}
+func (s *Store) pollKeys(ctx context.Context, keys map[dnsKey]bool, id int64) error {
+	old := s.currentDNS()
+	results, first := s.batch(ctx, keys, old)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if maps.Equal(old, next) {
-		return first
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.dns.Load() != version || !s.Ready() || s.syncing != 0 {
+	if !s.Ready() || s.syncing != 0 {
+		if first != nil {
+			return first
+		}
 		return ErrConflict
 	}
-	s.beginSync()
-	var committed []Rule
-	defer func() { s.endSync(committed) }()
-	if s.active && s.meter != nil {
-		if err := s.capture(ctx); err != nil {
-			s.samplingOK = false
+	rs := s.view.Load().Rules
+	live := domainKeys(rs)
+	if id != 0 {
+		matched := false
+		for _, r := range rs {
+			if r.ID == id && isDomain(r) && keys[r.dnsKey()] {
+				matched = true
+			}
+		}
+		if !matched {
+			return ErrConflict
 		}
 	}
-	if err := s.applyRules(ctx, view.Rules, next); err != nil {
-		s.unavailable.Store(true)
-		return err
+	// Other names may have committed while we waited. Merge only live keys
+	// and never overwrite a newer result for the same name.
+	current := s.currentDNS()
+	next := maps.Clone(current)
+	for k, a := range results {
+		if live[k] && !a.checked.Before(current[k].checked) {
+			next[k] = a
+		} else if id != 0 && first == nil {
+			return ErrConflict
+		}
 	}
-	s.dns.Store(&next)
-	committed = view.Rules
+	if maps.Equal(current, next) {
+		return first
+	}
+	// A refreshed timestamp alone does not change the published view.
+	visible := false
+	now := time.Now()
+	for k, a := range next {
+		if a.ip != current[k].ip || a.stale != current[k].stale || (a.ip != "" && !a.valid(now)) {
+			visible = true
+			break
+		}
+	}
+	if !visible {
+		if err := saveDNS(ctx, s.db, current, next); err != nil {
+			return err
+		}
+		s.dns.Store(&next)
+		return first
+	}
+	var committed []Rule
+	s.beginSync()
+	defer func() { s.endSync(committed) }()
+	if e := s.installDNS(ctx, rs, current, next, false); e != nil {
+		return e
+	}
+	committed = rs
 	return first
 }
+
 func (s *Store) RunDNS(ctx context.Context) { s.runDNS(ctx, dnsRetry) }
-func (s *Store) runDNS(ctx context.Context, retryInterval time.Duration) {
+func (a answer) due(retry time.Duration) time.Time {
 	delay := dnsInterval
-	if !s.Ready() {
-		delay = retryInterval
+	if a.stale || a.ip == "" {
+		delay = retry
 	}
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	var lastWarn time.Time
+	return a.checked.Add(delay)
+}
+func (s *Store) runDNS(ctx context.Context, retry time.Duration) {
+	tick := time.NewTicker(min(200*time.Millisecond, retry))
+	defer tick.Stop()
+	type result struct {
+		k   dnsKey
+		err error
+	}
+	done := make(chan result, 8)
+	busy := map[dnsKey]bool{}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	var lastWarn, recoverAt time.Time
+	warn := func(e error) {
+		if e != nil && time.Since(lastWarn) >= time.Minute && ctx.Err() == nil {
+			slog.Warn("转发地址刷新未完全成功，将重试", "err", e)
+			lastWarn = time.Now()
+		}
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-timer.C:
-			var err error
+		case r := <-done:
+			delete(busy, r.k)
+			warn(r.err)
+		case now := <-tick.C:
 			if !s.Ready() {
-				err = s.RefreshDNS(ctx)
-			} else {
-				err = s.pollDNS(ctx, 0)
-			}
-			if ctx.Err() != nil {
-				return
-			}
-			delay = dnsInterval
-			if err != nil || !s.Ready() {
-				delay = retryInterval
-				if time.Since(lastWarn) >= time.Minute {
-					slog.Warn("转发地址刷新未完全成功，将重试", "err", err)
-					lastWarn = time.Now()
+				if !now.Before(recoverAt) {
+					warn(s.RefreshDNS(ctx))
+					recoverAt = time.Now().Add(retry)
 				}
+				continue
 			}
-			timer.Reset(delay)
+			view := s.view.Load()
+			if view.Syncing {
+				continue
+			}
+			old := s.currentDNS()
+			for k := range domainKeys(view.Rules) {
+				if len(busy) >= cap(done) {
+					break
+				}
+				if busy[k] || now.Before(old[k].due(retry)) {
+					continue
+				}
+				busy[k] = true
+				wg.Go(func() { done <- result{k, s.pollKeys(ctx, map[dnsKey]bool{k: true}, 0)} })
+			}
 		}
 	}
 }

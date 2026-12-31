@@ -35,7 +35,7 @@ func TestMeterLifecycle(t *testing.T) {
 	}
 	history := func(id int64, want ...Day) {
 		t.Helper()
-		days, err := m.History(ctx, id)
+		days, err := m.HistoryPage(ctx, id, "", 0)
 		if err != nil || !slices.Equal(days, want) {
 			t.Fatalf("got %+v err %v want %+v", days, err, want)
 		}

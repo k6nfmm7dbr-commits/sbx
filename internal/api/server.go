@@ -260,6 +260,27 @@ func (s *Server) handleGet(w http.ResponseWriter, r *http.Request, route string)
 		// 进程是否活着。错误原文只能写结构化服务端日志，不能回显绝对路径、nft stderr
 		// 等内部细节；客户端只拿布尔降级位与采样年龄，干净态仍精确为 {"ok":true}。
 		resp := map[string]any{"ok": true}
+		if r.URL.Query().Get("detail") == "1" && r.RemoteAddr != "" {
+			host, _, e := net.SplitHostPort(r.RemoteAddr)
+			if e == nil && net.ParseIP(host).IsLoopback() {
+				stale, unresolved := 0, 0
+				if s.forward != nil {
+					for _, rule := range s.forward.Snapshot().Rules {
+						if rule.Enabled {
+							switch rule.DNSStatus {
+							case "stale":
+								stale++
+							case "unresolved":
+								unresolved++
+							}
+						}
+					}
+				}
+				resp["dns_stale"] = stale
+				resp["dns_unresolved"] = unresolved
+				resp["sample_age_s"] = int64(-1)
+			}
+		}
 		if s.src != nil {
 			st := s.src.StatusLite()
 			if st.Error != "" {

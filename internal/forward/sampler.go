@@ -26,9 +26,6 @@ func (s *Store) ConfigureMeter(loc *time.Location) error {
 func (s *Store) Summary() map[int64]Stats {
 	return s.view.Load().summary()
 }
-func (s *Store) History(ctx context.Context, id int64) ([]Day, error) {
-	return s.HistoryPage(ctx, id, "", 0)
-}
 func (s *Store) HistoryPage(ctx context.Context, id int64, before string, limit int) ([]Day, error) {
 	if s.meter == nil {
 		return nil, ErrInvalid
@@ -183,6 +180,8 @@ func (s *Store) capture(ctx context.Context) error {
 	if len(ids) > 0 {
 		var script strings.Builder
 		for _, id := range ids {
+			// Match chains may predate a restart, or be absent after an upgrade.
+			fmt.Fprintf(&script, "add chain inet sbx_meter match%d\nflush chain inet sbx_meter match%d\ndelete chain inet sbx_meter match%d\n", id, id, id)
 			fmt.Fprintf(&script, "delete counter inet sbx_meter up%d\ndelete counter inet sbx_meter down%d\n", id, id)
 		}
 		cmd := exec.CommandContext(c, "nft", "-f", "-")

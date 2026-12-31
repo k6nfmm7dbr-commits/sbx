@@ -7,7 +7,7 @@
 set -Eeuo pipefail
 
 APP_NAME="SBX"
-APP_VERSION="3.0.39"
+APP_VERSION="3.0.40"
 
 # SBX_ROOT 仅用于测试/沙箱安装（把整套目录挪到前缀下），正常安装留空
 ROOT="${SBX_ROOT:-}"
@@ -2233,6 +2233,9 @@ check_space() {
   local dir=$1 need=$2 free
   while [[ ! -d $dir && $dir != / ]]; do dir=${dir%/*}; dir=${dir:-/}; done
   free=$(LC_ALL=C df -Pk -- "$dir" | awk 'END {print $4}') || return 1
+  if [[ ${3:-} == report && $free =~ ^[0-9]+$ ]]; then
+    info "磁盘 $dir：可用 $((free/1024)) MiB，预检需 $(((need+1023)/1024)) MiB"
+  fi
   [[ $free =~ ^[0-9]+$ ]] && (( free >= need )) || {
     err "磁盘检查失败，至少需要 $((need/1024)) MiB 可用空间：$dir"; return 1;
   }
@@ -2255,7 +2258,30 @@ preflight_storage() {
     fi
   done
   ((size>=0)) || size=0
-  check_space "$APP_DIR" "$((size+196608))" && check_space "$BIN_DIR" 131072
+  check_space "$APP_DIR" "$((size+196608))" "${1:-}" && check_space "$BIN_DIR" 131072 "${1:-}"
+}
+
+# Logical bytes, not allocated blocks: include uncheckpointed WAL frames once.
+database_kib() {
+  local db=$1 file bytes total=0
+  [[ $db == /* && -f $db && ! -L $db && -s $db ]] || return 1
+  for file in "$db" "$db-wal"; do
+    if [[ $file != "$db" && ! -e $file && ! -L $file ]]; then continue; fi
+    [[ -f $file && ! -L $file ]] || return 1
+    bytes=$(stat -c %s -- "$file") && [[ $bytes =~ ^[0-9]{1,18}$ ]] || return 1
+    total=$((total+bytes))
+  done
+  echo $(((total+1023)/1024))
+}
+
+# Match maintenance.go: 10 minutes plus 1s/2MiB, capped at 2h.
+# Allow a further 30s for startup, cancellation and cleanup.
+database_check() {
+  local kb budget
+  kb=$(database_kib "$2") || return 1
+  budget=$((600+kb/2048))
+  if ((budget>7200)); then budget=7200; fi
+  timeout -k 5 "$((budget+30))" "$1" db-check
 }
 
 sbx_backup() (
@@ -2265,12 +2291,7 @@ sbx_backup() (
   upgrade_parent_chain "$base" allow-missing && mkdir -p -- "$base" && upgrade_parent_chain "$base" || die "备份目录不安全"
   db=$(panel_get db) && nodes=$(panel_get nodes_file) && nft=$(panel_get nft_conf) || die "无法读取配置路径"
   [[ -f $db && ! -L $db ]] || die "数据库不可用"
-  local size
-  size=$(du -sk -- "$db" "$APP_DIR" "$SB_DIR" | awk '{n+=$1} END{printf "%.0f",n}') || die "无法估算备份大小"
-  [[ $size =~ ^[0-9]+$ ]] && check_space "$base" "$((size+32768))" || die "备份空间不足"
-  dir=$(mktemp -d "$base/sbx-$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXX") || die "无法创建备份目录"
-  trap 'rm -rf -- "$dir"' EXIT
-  "$CORE_BIN" db-backup "$dir/traffic.db" || die "SQLite 备份校验失败"
+  local size config_kb
   local -a files=()
   for item in "$PANEL_CONF" "$nodes" "$nft" "$STATE_JSON" "$CERT_DIR" "$APP_DIR/policy.nft" "$SB_DIR"; do
     if [[ -e $item ]]; then
@@ -2278,6 +2299,13 @@ sbx_backup() (
       files+=("${item#/}")
     fi
   done
+  # Count only archived paths, never the entire application directory.
+  size=$(database_kib "$db") || die "无法估算数据库大小"
+  config_kb=$(cd / && du -sk -- "${files[@]}" | awk '{n+=$1} END{printf "%.0f",n}') || die "无法估算备份大小"
+  [[ $config_kb =~ ^[0-9]+$ ]] && check_space "$base" "$((size+config_kb+32768))" || die "备份空间不足"
+  dir=$(mktemp -d "$base/sbx-$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXX") || die "无法创建备份目录"
+  trap 'rm -rf -- "$dir"' EXIT
+  "$CORE_BIN" db-backup "$dir/traffic.db" || die "SQLite 备份校验失败"
   tar -C / -czf "$dir/config.tar.gz" -- "${files[@]}" || die "配置备份失败"
   (cd "$dir" && sha256sum config.tar.gz traffic.db >SHA256SUMS) || die "备份摘要生成失败"
   trap - EXIT
@@ -2285,21 +2313,33 @@ sbx_backup() (
 )
 
 sbx_doctor() {
-  local rc=0 tag version service
+  local rc=0 tag version service installed db kb
   printf 'SBX v%s\n' "$APP_VERSION"
+  installed=$(remote_version "$SELF_PATH") || installed=unknown
+  [[ $installed =~ ^[0-9]{1,9}(\.[0-9]{1,9}){2}$ ]] || installed=unknown
   version=$(core_version_of "$CORE_BIN" 2>/dev/null) || version=unknown
-  if [[ $version == "$APP_VERSION" ]]; then ok "后端 v$version"; else warn "后端版本不匹配"; rc=1; fi
-  if preflight_storage; then ok "磁盘空间"; else rc=1; fi
+  info "已安装脚本 $installed · 后端 ${version:-unknown}"
+  if [[ $installed != "$APP_VERSION" || $version != "$APP_VERSION" ]]; then warn "版本不匹配"; rc=1; fi
+  if preflight_storage report; then ok "磁盘空间"; else rc=1; fi
   if upgrade_inspect && [[ $UPGRADE_STATE == none && ! -d $APP_DIR/.install-pending ]] && ! upgrade_recovery_blocked; then ok "无未完成事务"; else warn "存在未完成或异常事务"; rc=1; fi
-  if "$CORE_BIN" db-check >/dev/null 2>&1; then ok "数据库检查"; else warn "数据库检查失败"; rc=1; fi
+  if db=$(panel_get db 2>/dev/null) && kb=$(database_kib "$db"); then
+    info "数据库（含 WAL）：$kb KiB"
+    if database_check "$CORE_BIN" "$db" >/dev/null 2>&1; then ok "数据库检查"; else warn "数据库检查失败"; rc=1; fi
+  else warn "数据库路径或大小异常"; rc=1; fi
   if upgrade_command "$SB_BIN" check -c "$SB_CONF" >/dev/null 2>&1; then ok "sing-box 配置"; else warn "sing-box 配置异常"; rc=1; fi
   if sbx_host_runtime; then
+    doctor_probe || rc=1
     for service in sing-box sbx-panel; do
       if svc_do status "$service" >/dev/null 2>&1; then ok "$service 正常"; else warn "$service 异常"; rc=1; fi
     done
     if nft list tables >/dev/null 2>&1; then ok 'nftables'; "$CORE_BIN" check-counters 2>/dev/null || { warn "转发计数器异常或不可用"; rc=1; }; else warn 'nftables 异常'; rc=1; fi
   fi
-  if tag=$(resolve_release_tag); then ok "目标 Release：$tag"; else warn "无法确定发布版本"; rc=1; fi
+  if tag=$(resolve_release_tag report); then
+    if ! sb_version_ge "$tag" "$installed" || ! sb_version_ge "$tag" "$version" || ! sb_version_ge "$tag" "$APP_VERSION"; then
+      warn "目标 Release $tag 低于本机版本或本机版本未知"; rc=1
+    elif sb_version_ge "$installed" "$tag" && sb_version_ge "$version" "$tag"; then ok "已是目标 Release：$tag"
+    else info "可升级至 Release：$tag"; fi
+  else warn "无法确定发布版本"; rc=1; fi
   return "$rc"
 }
 
@@ -2529,7 +2569,7 @@ install_self() {
 resolve_release_tag() {
   local response latest location
   if [[ -n "${SBX_RELEASE_TAG:-}" ]]; then
-    sb_version_ge "$SBX_RELEASE_TAG" "$APP_VERSION" || return 1
+    [[ ${1:-} == report ]] || sb_version_ge "$SBX_RELEASE_TAG" "$APP_VERSION" || return 1
     printf '%s\n' "$SBX_RELEASE_TAG"; return 0
   fi
   if ! response=$(curl -q --globoff -fsS --retry 2 --proto =https -m 15 "https://api.github.com/repos/$RELEASE_REPO/releases/latest"); then
@@ -2542,7 +2582,7 @@ resolve_release_tag() {
   latest=$(sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"(v[0-9]+(\.[0-9]+){2})".*/\1/p' <<< "$response")
   fi
   [[ "$latest" =~ ^v[0-9]{1,9}(\.[0-9]{1,9}){2}$ ]] || return 1
-  sb_version_ge "$latest" "$APP_VERSION" || return 1
+  [[ ${1:-} == report ]] || sb_version_ge "$latest" "$APP_VERSION" || return 1
   printf '%s\n' "$latest"
 }
 set_release_pin() {
@@ -2608,12 +2648,30 @@ sb_kernel_needs_change() {
   fi
 }
 
+# Check before dispatch (the downloaded script might predate this guard),
+# and again under the transaction lock (the invoker might predate it).
+installed_floor() {
+  local target=$1 path current
+  for path in "$SELF_PATH" "$CORE_BIN"; do
+    if ! upgrade_exists "$path" && [[ ${2:-} == partial ]]; then continue; fi
+    upgrade_parent_chain "${path%/*}" && upgrade_owned "$path" file || return 1
+    if [[ $path == "$SELF_PATH" ]]; then
+      current=$(remote_version "$path") || return 1
+    else
+      current=$(core_version_of "$path") || return 1
+    fi
+    [[ $current =~ ^[0-9]{1,9}(\.[0-9]{1,9}){2}$ ]] || return 1
+    sb_version_ge "$target" "$current" || { err "拒绝降级：候选 $target 低于已安装 ${path##*/} v$current"; return 1; }
+  done
+}
+
 do_update() (
   local force="${1:-}" rev staging
   banner
   require_root
   [[ -z "$force" || "$force" == --force ]] || die "用法: sbx --update [--force]"
   rev=$(resolve_release_tag) || { record_failure discovery not-applied || :; die "无法解析官方 Release tag，未改动现有安装"; }
+  installed_floor "$rev" || die "已安装版本检查失败"
   set_release_pin "$rev"
   umask 077
   staging=$(mktemp -d) || die "无法创建升级暂存目录，未改动现有安装"
@@ -2658,8 +2716,10 @@ upgrade_probe_json() {
     case "$endpoint:$key:$value" in
       readyz:ready:true|healthz:ok:true|*:policy_ok:true) ;;
       *:collector_ok:true|*:collector_ok:false) collector=$value ;;
-      healthz:sample_age_s:true|healthz:sample_age_s:false) return 1 ;;
-      healthz:sample_age_s:*) ;;
+      healthz:sample_age_s:true|healthz:sample_age_s:false|healthz:dns_*:true|healthz:dns_*:false) return 1 ;;
+      healthz:sample_age_s:*) sample_age=$value ;;
+      healthz:dns_stale:*) stale=$value ;;
+      healthz:dns_unresolved:*) unresolved=$value ;;
       *) return 1 ;;
     esac
     if [[ ${BASH_REMATCH[3]} == '}' ]]; then
@@ -2677,7 +2737,9 @@ upgrade_probe_json() {
 
 upgrade_probe() {
   local reply status endpoint
-  for endpoint in readyz healthz; do
+  local -a endpoints=(readyz healthz)
+  if [[ -n ${3:-} ]]; then endpoints=("$3"); fi
+  for endpoint in "${endpoints[@]}"; do
     # Preserve the curl exit code (pipefail); turn embedded NUL into invalid JSON.
     PROBE_FAILURE=transport
     reply=$(curl -q --noproxy '*' -sS --max-time 2 --max-filesize 4096 \
@@ -2688,20 +2750,15 @@ upgrade_probe() {
     PROBE_FAILURE="http-status"
     [[ $status == 200 ]] || return 1
     PROBE_FAILURE=readiness
-    upgrade_probe_json "$endpoint" "${reply%$'\n'*}" || return 1
+    endpoint_seen=$endpoint
+    upgrade_probe_json "${endpoint%%\?*}" "${reply%$'\n'*}" || return 1
     return 0
   done
   return 1
 }
 
-# Both services must remain up across consecutive samples. For the panel also
-# probe the actual HTTP listener (not an external reverse proxy).
-upgrade_health() {
-  local want_sb="$1" want_panel="$2" addr="" listen port sample good=0 valid
-  local collector=unknown state
-  PROBE_FAILURE=config
-  sbx_host_runtime || return 0
-  if [[ "$want_panel" == 1 ]]; then
+probe_address() {
+    local listen port
     listen=$(panel_get listen) || return 1
     port=$(panel_get port) || return 1
     [[ "$port" =~ ^[0-9]{1,5}$ ]] && valid_port "$port" || return 1
@@ -2710,7 +2767,32 @@ upgrade_health() {
       ::) listen=::1 ;;
     esac
     [[ "$listen" =~ ^[a-zA-Z0-9_.:%-]+$ ]] || return 1
-    addr="http://$(host_for_uri "$listen"):$port"
+    echo "http://$(host_for_uri "$listen"):$port"
+}
+
+doctor_probe() {
+  local addr endpoint_seen collector=unknown sample_age=unknown stale=unknown unresolved=unknown rc=0
+  addr=$(probe_address) || { warn "面板监听地址异常"; return 1; }
+  if upgrade_probe "$addr" legacy; then
+    if [[ $endpoint_seen == readyz ]]; then ok '/readyz 就绪'; else warn '旧版无 /readyz，仅验证 /healthz 存活'; fi
+    if [[ $collector == false ]]; then warn "采集器异常"; rc=1; fi
+  else warn "/readyz 检查失败：$PROBE_FAILURE"; rc=1; fi
+  if upgrade_probe "$addr" '' 'healthz?detail=1'; then
+    info "采样年龄 sample_age_s=$sample_age · dns_stale=$stale · dns_unresolved=$unresolved"
+    if [[ $collector == false ]]; then warn "采集器异常"; rc=1; fi
+  else warn "健康详情不可用"; rc=1; fi
+  return "$rc"
+}
+
+# Both services must remain up across consecutive samples. For the panel also
+# probe the actual HTTP listener (not an external reverse proxy).
+upgrade_health() {
+  local want_sb="$1" want_panel="$2" addr="" sample good=0 valid
+  local collector=unknown state
+  PROBE_FAILURE=config
+  sbx_host_runtime || return 0
+  if [[ "$want_panel" == 1 ]]; then
+    addr=$(probe_address) || return 1
   fi
   for ((sample=0; sample<60; sample++)); do
     valid=1
@@ -3419,6 +3501,7 @@ apply_update() {
     || die "存在未完成的内核升级，请先检查 $BIN_DIR/.sing-box-transaction"
   upgrade_inspect && [[ "$UPGRADE_STATE" == none ]] \
     || die "存在或无法验证上次升级事务，请先检查 $UPGRADE_DIR（--upgrade-status）"
+  installed_floor "$APP_VERSION" || die "已安装版本检查失败"
   command -v timeout >/dev/null && upgrade_context && upgrade_read_config_paths "$CORE_BIN" "$PANEL_CONF" &&
     upgrade_targets || die "无法验证升级配置、路径或服务模式，拒绝升级"
   UPGRADE_SOURCE=$(sha256_of "${BASH_SOURCE[0]}") && [[ "$UPGRADE_SOURCE" =~ ^[0-9a-f]{64}$ ]] &&
@@ -3432,6 +3515,7 @@ apply_update() {
   trap 'exit 143' TERM
   preflight_storage || die "升级磁盘预检失败"
   stage_upgrade_binaries
+  [[ $(core_version_of "$UPGRADE_DIR/stage/sbx-core") == "$APP_VERSION" ]] || die "候选后端版本不匹配"
   if [[ "$force" != --force && ! -f "$UPGRADE_DIR/stage/sing-box" ]] \
      && cmp -s -- "${BASH_SOURCE[0]}" "$SELF_PATH" && cmp -s -- "$UPGRADE_DIR/stage/sbx-core" "$CORE_BIN"; then
     ok "安装器和后端已是$RELEASE_TAG 的版本，无需升级"
@@ -3447,9 +3531,7 @@ apply_update() {
   if sbx_host_runtime; then
     local live_db
     live_db=$(panel_get db) || die "无法读取数据库路径"
-    if [[ -s $live_db ]]; then
-      timeout -k 5 180 "$UPGRADE_DIR/stage/sbx-core" db-check >/dev/null || die "SQLite 预检失败，未停止现有服务"
-    fi
+    database_check "$UPGRADE_DIR/stage/sbx-core" "$live_db" >/dev/null || die "SQLite 预检失败，未停止现有服务"
   fi
   FAIL_STAGE="node-ports"
   upgrade_check_node_ports || die "节点端口检查失败；未停止现有服务"
@@ -3531,6 +3613,7 @@ do_install() {
   require_root
   detect_platform
   info "系统: $OS_FAMILY / 初始化: $INIT_SYS / 架构: $(sb_arch)"
+  installed_floor "$APP_VERSION" partial || die "已安装版本检查失败"
   preflight_storage || die "安装磁盘预检失败"
   install_deps
   # 覆盖安装到「装过旧版但已不完整」的机器时，先清掉旧版 iptables 残留
@@ -3618,6 +3701,7 @@ repair_install() {
   [[ -d $pending && ! -L $pending && -f $PANEL_CONF && -x $SB_BIN && -x $CORE_BIN ]] || die "未检测到可修复的安装"
   sbx_host_runtime || die "修复需要服务管理器"
   upgrade_inspect && [[ $UPGRADE_STATE == none ]] && ! upgrade_recovery_blocked || die "请先处理未完成的升级或恢复"
+  installed_floor "$APP_VERSION" partial || die "已安装版本检查失败"
   [[ $(core_version_of "$CORE_BIN") == "$APP_VERSION" ]] || die "请使用与已安装后端同版本的脚本修复"
   upgrade_command "$SB_BIN" check -c "$SB_CONF" || die "配置检查失败"
   install_self

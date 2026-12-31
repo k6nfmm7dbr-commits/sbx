@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestOnlineBackupWAL(t *testing.T) {
@@ -47,5 +48,15 @@ func TestOnlineBackupWAL(t *testing.T) {
 	}
 	if inspectFile(filepath.Join(dir, "broken"), "") == nil {
 		t.Fatal("accepted broken database")
+	}
+}
+
+func TestDatabaseBudget(t *testing.T) {
+	for size, want := range map[int64]time.Duration{
+		4096: 10 * time.Minute, 2 << 30: 1624 * time.Second, 128 << 30: 2 * time.Hour,
+	} {
+		if got := databaseBudget(size); got != want {
+			t.Errorf("%d: got %s; want %s", size, got, want)
+		}
 	}
 }

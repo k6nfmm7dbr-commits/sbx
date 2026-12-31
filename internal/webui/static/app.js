@@ -1,8 +1,8 @@
 /* SBX 流量面板 —— 前端逻辑（无外部依赖） */
 'use strict';
 
-var state = { days: 0, nodeId: null, summary: null, live: null };
-var forwarding = {rows:[], seq:0};
+var state = { nodeId: null, summary: null, live: null };
+var forwarding = {rows:[], seq:0, writing:false, loading:false};
 var activeView = 'home';
 
 var inflight = {};
@@ -1566,17 +1566,20 @@ dailySource.onchange=()=>{
   loadDaily();
 };
 async function forwardLoad(){
-  const seq=++forwarding.seq;
+  const seq=++forwarding.seq;forwarding.loading=true;
   try{
     const v=await api('/api/port-forwards',null,true);
     if(seq!==forwarding.seq)return;
     Object.assign(forwarding,{ip4:v.public_ipv4,ip6:v.public_ipv6,rows:v.rules||v.port_forwards||[],provinces:v.provinces||[]});
     const box=forwardField('list');
+    const active=box.contains(document.activeElement)?document.activeElement:null;
+    const focusID=active?.closest('article')?.dataset.forwardId;
+    const focusSelector=active&&['summary','.refresh-dns','.forward-toggle','.forward-edit','.forward-delete'].find(x=>active.matches(x));
     const expanded=new Set(Array.from(box.querySelectorAll('details[open]'),d=>d.closest('article').dataset.forwardId));
     if(!forwarding.rows.length){box.innerHTML=v.syncing?'转发规则同步中…':v.applied===false?'转发规则同步失败，内核状态待核对':'<div class="empty-state">暂无转发规则<br><small>添加一条规则开始转发</small></div>';return;}
     box.innerHTML=forwarding.rows.map(r=>{
       const id=r.id,s=v.stats?.[id],ips=v.online && (v.online[id]||[]),on=r.enabled!==false,p=r.policy||{};
-      const status=r.policy_invalid?'策略损坏 · 已隔离':v.syncing?'同步中':v.applied===false?'同步失败':!on?'已停用':'已启用';
+      const status=r.policy_invalid?'策略损坏 · 已隔离':v.syncing?'同步中':v.applied===false?'同步失败':!on?'已停用':r.dns_status==='unresolved'?'解析失败 · 重试中':r.dns_status==='stale'?'暂用上次 IP':'已启用';
       const stats=s?['today','yesterday','total'].map((key,i)=>{
         const d=s[key];return `<span>${['今日','昨日','累计'][i]}<b>${d?fmtBytes(d.up+d.down):'—'}</b></span>`;
       }).join(''):'';
@@ -1587,13 +1590,18 @@ async function forwardLoad(){
         ${limits?`<p class="hint">${esc(limits)}</p>`:''}
         ${s?`<div class="forward-stats">${stats}</div><div class="forward-rate"><span class="up">↑ ${fmtRate(s.rate_up)}</span> <span class="down">↓ ${fmtRate(s.rate_down)}</span></div>`:'<p class="hint">流量统计不可用</p>'}
         <details ${expanded.has(String(id))?'open':''}><summary>${ips?`在线 IP · ${ips.length}　连接 · ${ips.reduce((n,x)=>n+x.tcp+x.udp,0)}`:'查看详情'}</summary>
-        ${on&&!r.policy_invalid&&r.target_host&&!r.target_host.includes(':')&&!/^[0-9.]+$/.test(r.target_host)?`<div class="forward-dns"><span>当前解析 IP</span><b>${esc(r.resolved_ip||'暂不可用')}</b><button class="refresh-dns" type="button" aria-label="刷新解析" ${v.syncing?'disabled':''}>↻</button></div>`:''}
+        ${on&&!r.policy_invalid&&r.target_host&&!r.target_host.includes(':')&&!/^[0-9.]+$/.test(r.target_host)?`<div class="forward-dns"><span>当前解析 IP</span><b>${esc(r.resolved_ip||'暂不可用')}${r.dns_status==='stale'?'（缓存）':''}</b><button class="refresh-dns" type="button" aria-label="刷新解析" ${v.syncing?'disabled':''}>↻</button></div>`:''}
         ${ips?ips.map(x=>`<div class="forward-peer">${esc(x.ip)} ${esc(x.province)}<small>TCP ${esc(x.tcp)} · UDP ${esc(x.udp)}</small></div>`).join('')||'暂无连接':v.syncing?'同步中':'在线 IP 不可用'}</details>
         <div class="forward-actions"><label class="switch-row compact"><span class="status-text">${status}</span><input class="sw-input forward-toggle" ${r.policy_invalid||v.syncing?'disabled':''} type="checkbox" ${on?'checked':''} aria-label="启停规则"><span class="sw"></span></label><button class="btn ghost forward-edit">编辑</button><button class="btn ghost danger forward-delete">删除</button></div></article>`;
     }).join('');
+    if(focusID&&focusSelector){
+      const row=Array.from(box.querySelectorAll('article')).find(el=>el.dataset.forwardId===focusID);
+      row?.querySelector(focusSelector)?.focus({preventScroll:true});
+    }
   }catch(e){if(seq===forwarding.seq)forwardField('list').textContent='加载失败：'+e.message;}
+  finally{if(seq===forwarding.seq)forwarding.loading=false;}
 }
-setInterval(()=>{if(activeView==='forwarding'&&!document.hidden&&!forwardField('modal-mask').classList.contains('show')&&!typedConfirmResolve&&!forwardField('list').contains(document.activeElement))forwardLoad();},5000);
+setInterval(()=>{if(activeView==='forwarding'&&!document.hidden&&!forwardField('modal-mask').classList.contains('show')&&!typedConfirmResolve&&!forwarding.writing&&!forwarding.loading)forwardLoad();},5000);
 function forwardOpen(r) {
   const form = document.getElementById('forward-form');
   form.reset();
@@ -1635,6 +1643,7 @@ async function forwardWrite(path, method, body) {
     const messages = {400:'请检查目标域名、地址族、端口及系统转发开关',401:'登录已过期，请重新登录',403:'请求来源校验失败',404:'规则或接口不存在，请刷新',409:'端口已占用或与面板、节点、已有转发冲突',500:'转发规则应用失败，请检查 nftables'};
     throw Error((((res.status===400 || reason.error_code) && reason.error) || messages[res.status] || reason.error || '请求失败')+'（HTTP '+res.status+'）');
   }
+  if(path.endsWith('/refresh-dns'))return res.json();
 }
 function bindForwarding() {
   const form=document.getElementById('forward-form'); if(!form)return;
@@ -1664,13 +1673,19 @@ function bindForwarding() {
   document.getElementById('forward-list').onclick=async function(e){
     const row=e.target.closest('[data-forward-id]');if(!row)return;
     const id=row.dataset.forwardId,rule=forwarding.rows.find(x=>String(x.id)===id);
+    if(forwarding.writing||!rule)return;
     if(e.target.closest('.forward-edit'))return forwardOpen(rule);
+    if(!e.target.closest('.refresh-dns,.forward-delete,.forward-toggle'))return;
+    forwarding.writing=true;++forwarding.seq;forwarding.loading=false;
     try{
     const refresh=e.target.closest('.refresh-dns');
     if(refresh){
       if(refresh.disabled)return;
       refresh.disabled=true;refresh.textContent='…';
-      try{await forwardWrite('/'+id+'/refresh-dns','POST',{});toast('已重新查询域名');}
+      try{
+        const result=await forwardWrite('/'+id+'/refresh-dns','POST',{});
+        toast(result.changed?'解析成功，IP 已更新':'解析成功，IP 未变化');
+      }
       finally{refresh.disabled=false;refresh.textContent='↻';}
     }else if(e.target.closest('.forward-delete')){
       const phrase='删除规则';
@@ -1682,6 +1697,7 @@ function bindForwarding() {
     else if(e.target.closest('.forward-toggle'))await forwardWrite('/'+id+'/toggle','POST',{enabled:e.target.checked});
     else return;
     }catch(ex){toast(ex.message);}
+    finally{forwarding.writing=false;}
     await forwardLoad();
   };
 }
