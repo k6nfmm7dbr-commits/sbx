@@ -695,9 +695,9 @@ async function forwardAdvanced(){
   });
   try{
     await tick();const text=h.query('.forward-row').textContent;
-    for(const s of ['测试<标签>','203.0.113.22','10 B/s','20 B/s','昨日5 B','192.0.2.5','连接 · 5'])assert.ok(text.includes(s),s);
+    for(const s of ['测试<标签>','203.0.113.22','10 B/s','20 B/s','昨日5 B','192.0.2.5','在线 IP 1 · 5 连接'])assert.ok(text.includes(s),s);
     const loads=h.byPath(base).length;
-    h.query('.forward-route strong').click();h.query('.forward-row summary').click();await tick();
+    h.query('.forward-row header strong').click();h.query('.fold36').click();await tick();
     assert.equal(h.byPath(base).length,loads);
     assert.ok(h.query('.forward-row details').open);
     h.query('.forward-edit').click();h.query('#forward-form [type=submit]').click();await tick();

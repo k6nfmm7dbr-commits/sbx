@@ -1571,6 +1571,7 @@ async function forwardLoad(){
     const v=await api('/api/port-forwards',null,true);
     if(seq!==forwarding.seq)return;
     Object.assign(forwarding,{ip4:v.public_ipv4,ip6:v.public_ipv6,rows:v.rules||v.port_forwards||[],provinces:v.provinces||[]});
+    const count36=document.getElementById('count36');if(count36)count36.textContent=`${forwarding.rows.length} 条规则 · ${forwarding.rows.filter(x=>x.enabled!==false).length} 条启用`;
     const box=forwardField('list');
     const active=box.contains(document.activeElement)?document.activeElement:null;
     const focusID=active?.closest('article')?.dataset.forwardId;
@@ -1584,15 +1585,16 @@ async function forwardLoad(){
         const d=s[key];return `<span>${['今日','昨日','累计'][i]}<b>${d?fmtBytes(d.up+d.down):'—'}</b></span>`;
       }).join(''):'';
       const limits=[p.max_ips && `最多 ${p.max_ips} IP`,p.up_mbps && `↑ ${p.up_mbps} Mbps`,p.down_mbps && `↓ ${p.down_mbps} Mbps`,{allowlist:'允许名单',denylist:'禁止名单'}[p.mode],p.provinces?.length && '省份限制'].filter(Boolean).join(' · ');
-      return `<article class="forward-row" data-forward-id="${esc(id)}">
-        <div class="forward-route"><strong>${esc(forwardTitle(r))}</strong> <span class="protocol-badge ${r.protocol==='udp'?'udp':'tcp'}">${esc((r.protocol||'tcp').toUpperCase())}</span>
-        <div class="endpoints"><div><small>监听端口</small><b>${esc(r.listen_port)}</b><small>${esc(forwardingAddress(r.listen_host))}</small></div><span class="forward-arrow">→</span><div><small>目标地址</small><b>${esc(r.target_host)}</b><small>端口 ${esc(r.target_port)}</small></div></div></div>
-        ${limits?`<p class="hint">${esc(limits)}</p>`:''}
-        ${s?`<div class="forward-stats">${stats}</div><div class="forward-rate"><span class="up">↑ ${fmtRate(s.rate_up)}</span> <span class="down">↓ ${fmtRate(s.rate_down)}</span></div>`:'<p class="hint">流量统计不可用</p>'}
-        <details ${expanded.has(String(id))?'open':''}><summary>${ips?`在线 IP · ${ips.length}　连接 · ${ips.reduce((n,x)=>n+x.tcp+x.udp,0)}`:'查看详情'}</summary>
+      const addr=(host,port)=>`<span>${esc(host)}</span><b>${esc(port)}</b>`;
+      return `<article class="forward-row slim" data-forward-id="${esc(id)}">
+        <header><strong>${esc(forwardTitle(r))}</strong><small>${esc((r.protocol||'tcp').toUpperCase())}</small><label aria-label="${status}"><input type="checkbox" class="sw-input forward-toggle" ${r.policy_invalid||v.syncing?'disabled':''} ${on?'checked':''}><span class="sw"></span></label></header>
+        <div class="path36"><div><em>监听</em>${addr(forwardingAddress(r.listen_host),r.listen_port)}</div><div><em>目标</em>${addr(r.target_host,r.target_port)}</div></div>
+        ${s?`<div class="vol36"><span>↑ 上传 <b>${fmtRate(s.rate_up)}</b></span><span>↓ 下载 <b>${fmtRate(s.rate_down)}</b></span></div>`:''}
+        <footer><button class="fold36" aria-expanded="${expanded.has(String(id))}">${ips?`在线 IP ${ips.length} · ${ips.reduce((n,x)=>n+x.tcp+x.udp,0)} 连接`:'查看详情'} <i></i></button><button class="forward-edit">编辑</button></footer>
+        <details ${expanded.has(String(id))?'open':''}><summary hidden></summary>
         ${on&&!r.policy_invalid&&r.target_host&&!r.target_host.includes(':')&&!/^[0-9.]+$/.test(r.target_host)?`<div class="forward-dns"><span>当前解析 IP</span><b>${esc(r.resolved_ip||'暂不可用')}${r.dns_status==='stale'?'（缓存）':''}</b><button class="refresh-dns" type="button" aria-label="刷新解析" ${v.syncing?'disabled':''}>↻</button></div>`:''}
-        ${ips?ips.map(x=>`<div class="forward-peer">${esc(x.ip)} ${esc(x.province)}<small>TCP ${esc(x.tcp)} · UDP ${esc(x.udp)}</small></div>`).join('')||'暂无连接':v.syncing?'同步中':'在线 IP 不可用'}</details>
-        <div class="forward-actions"><label class="switch-row compact"><span class="status-text">${status}</span><input class="sw-input forward-toggle" ${r.policy_invalid||v.syncing?'disabled':''} type="checkbox" ${on?'checked':''} aria-label="启停规则"><span class="sw"></span></label><button class="btn ghost forward-edit">编辑</button><button class="btn ghost danger forward-delete">删除</button></div></article>`;
+        ${limits?`<p>${esc(limits)}</p>`:''}${s?`<div class="forward-stats">${stats}</div>`:'<p>暂无流量统计</p>'}
+        ${ips?ips.map(x=>`<div class="forward-peer">${esc(x.ip)} ${esc(x.province)}<small>TCP ${x.tcp} · UDP ${x.udp}</small></div>`).join('')||'<p>暂无连接</p>':v.syncing?'同步中':'在线数据不可用'}<button class="forward-delete">删除规则</button></details></article>`;
     }).join('');
     if(focusID&&focusSelector){
       const row=Array.from(box.querySelectorAll('article')).find(el=>el.dataset.forwardId===focusID);
@@ -1672,6 +1674,7 @@ function bindForwarding() {
   };
   document.getElementById('forward-list').onclick=async function(e){
     const row=e.target.closest('[data-forward-id]');if(!row)return;
+    if(e.target.closest('.fold36')){const d=row.querySelector('details');d.open=!d.open;e.target.setAttribute('aria-expanded',d.open);return;}
     const id=row.dataset.forwardId,rule=forwarding.rows.find(x=>String(x.id)===id);
     if(forwarding.writing||!rule)return;
     if(e.target.closest('.forward-edit'))return forwardOpen(rule);
