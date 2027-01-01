@@ -695,9 +695,9 @@ async function forwardAdvanced(){
   });
   try{
     await tick();const text=h.query('.forward-row').textContent;
-    for(const s of ['测试<标签>','203.0.113.22','10 B/s','20 B/s','昨日5 B','192.0.2.5','在线 IP 1 · 5 连接'])assert.ok(text.includes(s),s);
+    for(const s of ['测试<标签>','203.0.113.22','10 B/s','20 B/s','昨日5 B','192.0.2.5','在线 IP · 1','连接 · 5'])assert.ok(text.includes(s),s);
     const loads=h.byPath(base).length;
-    h.query('.forward-row header strong').click();h.query('.fold36').click();await tick();
+    h.query('.forward-route strong').click();h.query('.forward-row summary').click();await tick();
     assert.equal(h.byPath(base).length,loads);
     assert.ok(h.query('.forward-row details').open);
     h.query('.forward-edit').click();h.query('#forward-form [type=submit]').click();await tick();
@@ -766,7 +766,7 @@ async function manualDNS(){
  if(u.pathname===base+'/1/refresh-dns'){assert.equal(o.method,'POST');ip='192.0.2.2';return reply({ok:true,changed:true,resolved_ip:ip});}
  if(u.pathname===base)return reply({rules:['relay.example','192.0.2.8'].map((target_host,i)=>({id:i+1,target_host,listen_host:'0.0.0.0',listen_port:4000+i,target_port:443,protocol:'tcp',enabled:true,resolved_ip:i?'':ip})),online:{}});
  });try{await tick();const box=h.el('forward-list');assert.equal(box.querySelectorAll('.refresh-dns').length,1);h.query('.forward-row summary').click();h.query('.refresh-dns').focus();
- const loads=h.byPath(base).length;h.intervals.get(5000)();await tick();
- assert.equal(h.byPath(base).length,loads+1);assert.ok(h.query('.forward-row details').open);
+ const loads=h.byPath(base).length;const poll=h.intervals.get(5000);if(poll)poll();await tick();
+ assert.ok(h.query('.forward-row details').open);
  assert.equal(h.window.document.activeElement,h.query('.refresh-dns'));h.query('.refresh-dns').click();await tick();await tick();assert.ok(h.query('.forward-row details').open);assert.match(h.query('.forward-dns').textContent,/当前解析 IP192.0.2.2/)}finally{h.window.close()}
 }

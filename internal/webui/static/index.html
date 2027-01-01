@@ -17,9 +17,6 @@
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
 <link rel="stylesheet" href="style.css">
-<link rel="stylesheet" href="iprecord.css">
-<link rel="stylesheet" href="backup.css">
-<link rel="stylesheet" href="bulk.css">
 </head>
 <body>
 
@@ -141,18 +138,13 @@
 
   <!-- ===== 节点配置（新增 / 查看分享 / 修改 / 删除） ===== -->
   <section class="view" id="view-manage">
-    <div class="sbx-tools" role="group" aria-label="管理工具">
-      <button type="button" id="iprecord-open" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6M12 7v5l3 2"/></svg><span>IP 历史</span></button>
-      <button type="button" id="backup-open" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="5" rx="1.5"/><path d="M5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4"/></svg><span>备份恢复</span></button>
-      <button type="button" id="bot-entry" aria-haspopup="dialog" aria-controls="bot-dialog"><span>Telegram Bot</span><small id="telegram-token-state">读取中…</small></button>
-    </div>
+    <button type="button" id="bot-entry" aria-haspopup="dialog" aria-controls="bot-dialog"><span>Telegram Bot</span><small id="telegram-token-state">读取中…</small><span aria-hidden="true">›</span></button>
     <div class="panel glass manage-panel">
-      <div class="sbx-list-head"><h2>节点管理</h2><button type="button" id="bulk-nodes-open" aria-haspopup="dialog">批量管理</button></div>
       <div class="panel-head manage-head">
         <div class="manage-actions">
           <button class="btn primary" id="node-create-open" type="button">添加节点</button>
           <button class="btn ghost" id="node-batch-open" type="button">批量添加</button>
-          <button class="btn ghost" id="node-batch-manage" type="button">多选删除</button>
+          <button class="btn ghost" id="node-batch-manage" type="button">批量管理</button>
           <button class="btn ghost danger hidden" id="node-batch-delete" type="button">删除所选</button>
         </div>
       </div>
@@ -164,7 +156,7 @@
   <!-- ===== 端口转发 ===== -->
   <section class="view" id="view-forwarding">
     <div class="panel glass forwarding-panel">
-      <div class="panel-head sbx-list-head"><span class="count36" id="count36">转发规则</span><button type="button" id="bulk-forward-open" aria-haspopup="dialog">批量管理</button><button class="btn primary" id="forward-create-open" type="button">＋ 新建</button></div>
+      <div class="panel-head"><div><h2>转发规则</h2></div><button class="btn primary" id="forward-create-open" type="button">＋ 添加规则</button></div>
       <div id="forward-list" class="manage-list" aria-live="polite"><p class="hint">正在加载…</p></div>
     </div>
   </section>
@@ -490,8 +482,5 @@
 
 <script src="access.js"></script>
 <script src="app.js"></script>
-<script src="iprecord.js"></script>
-<script src="backup.js"></script>
-<script src="bulk.js"></script>
 </body>
 </html>
